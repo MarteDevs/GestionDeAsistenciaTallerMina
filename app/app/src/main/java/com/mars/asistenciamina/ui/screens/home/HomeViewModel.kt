@@ -2,8 +2,7 @@ package com.mars.asistenciamina.ui.screens.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.mars.asistenciamina.data.api.ApiClient
-import com.mars.asistenciamina.data.local.SessionManager
+import com.mars.asistenciamina.data.local.db.AsistenciaRepository
 import com.mars.asistenciamina.data.models.EventoNotificacionDto
 import com.mars.asistenciamina.data.models.ResumenNotificacionesDto
 import com.mars.asistenciamina.data.models.TrabajadorDto
@@ -20,7 +19,7 @@ sealed interface HomeUiState {
     data class Success(
         val resumen: ResumenNotificacionesDto,
         val eventos: List<EventoNotificacionDto>,
-        val trabajadores: List<TrabajadorDto>,
+        val trabajadores: List<TrabajadorDto> = emptyList(),
         val fechaReferencia: String,
         val isOffline: Boolean = false,
         val offlineTimestamp: Long = 0L,
@@ -34,9 +33,6 @@ class HomeViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
-    // Vive en el ViewModel (no en un rememberSaveable del Composable) porque AnimatedContent en
-    // MainActivity descompone HomeScreen al cambiar de pestaña sin un SaveableStateHolder: el
-    // rememberSaveable se perdia y las notificaciones se repetian cada vez que volvias al dashboard.
     var yaNotificadoEstaSesion: Boolean = false
         private set
 
@@ -50,72 +46,92 @@ class HomeViewModel : ViewModel() {
     }
 
     init {
-        // Carga inicial: si ya hay caché disponible, mostrarlo de inmediato para arranque instantáneo
-        val cached = SessionManager.getCachedTurnosResponse()
-        if (cached != null) {
-            _uiState.value = HomeUiState.Success(
-                resumen = cached.resumen,
-                eventos = cached.eventos,
-                trabajadores = SessionManager.getCachedTrabajadoresResponse().orEmpty(),
-                fechaReferencia = cached.fechaReferencia,
-                isOffline = false, // provisional hasta verificar red
-                offlineTimestamp = SessionManager.getCacheTimestamp(),
-                descartadas = SessionManager.getDescartadasIds()
-            )
+        cargarDesdeRoomYSincronizar()
+    }
+
+    private fun cargarDesdeRoomYSincronizar() {
+        viewModelScope.launch {
+            val localTurnos = AsistenciaRepository.getTurnosLocal()
+            val localTrabajadores = AsistenciaRepository.getTrabajadoresLocal()
+            if (localTurnos != null) {
+                _uiState.value = HomeUiState.Success(
+                    resumen = localTurnos.response.resumen,
+                    eventos = localTurnos.response.eventos,
+                    trabajadores = localTrabajadores?.trabajadores ?: emptyList(),
+                    fechaReferencia = localTurnos.response.fechaReferencia,
+                    isOffline = false,
+                    offlineTimestamp = localTurnos.lastSyncTimestamp,
+                    descartadas = localTurnos.response.descartadas.toSet()
+                )
+            }
+            cargarTurnos()
         }
-        cargarTurnos()
     }
 
     fun cargarTurnos(fecha: String? = null) {
         val fechaConsulta = fecha ?: getFechaHoyIso()
         viewModelScope.launch {
             if (_uiState.value !is HomeUiState.Success) {
-                _uiState.value = HomeUiState.Loading
+                val localTurnos = AsistenciaRepository.getTurnosLocal()
+                val localTrabajadores = AsistenciaRepository.getTrabajadoresLocal()
+                if (localTurnos != null) {
+                    _uiState.value = HomeUiState.Success(
+                        resumen = localTurnos.response.resumen,
+                        eventos = localTurnos.response.eventos,
+                        trabajadores = localTrabajadores?.trabajadores ?: emptyList(),
+                        fechaReferencia = localTurnos.response.fechaReferencia,
+                        isOffline = false,
+                        offlineTimestamp = localTurnos.lastSyncTimestamp,
+                        descartadas = localTurnos.response.descartadas.toSet()
+                    )
+                } else {
+                    _uiState.value = HomeUiState.Loading
+                }
             }
+
             try {
-                val response = ApiClient.apiService.getProximosTurnos(
+                // 1. Descargar turnos desde la API y persistir en Room SQLite
+                val syncedTurnos = AsistenciaRepository.syncTurnosFromApi(
                     fechaReferencia = fechaConsulta,
                     diasVentana = 7
                 )
-                // Lista completa de colaboradores (sin ventana de días) para el tablero tipo pizarra
-                val trabajadoresResponse = ApiClient.apiService.getTrabajadores(incluirInactivos = false)
 
-                // Guardar en caché local para persistencia offline
-                SessionManager.cacheTurnosResponse(response)
-                SessionManager.cacheTrabajadoresResponse(trabajadoresResponse.data)
-
-                // Sincronizar descartadas del backend con las guardadas en local
-                val backendDescartadas = response.descartadas.toSet()
-                if (backendDescartadas.isNotEmpty()) {
-                    SessionManager.descartarNotificaciones(backendDescartadas)
+                // 2. Descargar colaboradores y descansos desde la API y persistir en Room SQLite
+                val trabajadoresLista = try {
+                    AsistenciaRepository.syncTrabajadoresFromApi().trabajadores
+                } catch (_: Exception) {
+                    AsistenciaRepository.getTrabajadoresLocal()?.trabajadores ?: emptyList()
                 }
-                val combinadasDescartadas = SessionManager.getDescartadasIds() + backendDescartadas
 
                 _uiState.value = HomeUiState.Success(
-                    resumen = response.resumen,
-                    eventos = response.eventos,
-                    trabajadores = trabajadoresResponse.data,
-                    fechaReferencia = response.fechaReferencia,
+                    resumen = syncedTurnos.response.resumen,
+                    eventos = syncedTurnos.response.eventos,
+                    trabajadores = trabajadoresLista,
+                    fechaReferencia = syncedTurnos.response.fechaReferencia,
                     isOffline = false,
-                    offlineTimestamp = System.currentTimeMillis(),
-                    descartadas = combinadasDescartadas
+                    offlineTimestamp = syncedTurnos.lastSyncTimestamp,
+                    descartadas = syncedTurnos.response.descartadas.toSet()
                 )
             } catch (e: Exception) {
-                // Si falla la conexión, verificar si tenemos datos en caché
-                val cached = SessionManager.getCachedTurnosResponse()
-                if (cached != null) {
+                // Sin conexión: servir turnos + colaboradores desde Room SQLite
+                val localTurnos = AsistenciaRepository.getTurnosLocal()
+                val localTrabajadores = AsistenciaRepository.getTrabajadoresLocal()
+                if (localTurnos != null || (localTrabajadores != null && localTrabajadores.trabajadores.isNotEmpty())) {
+                    val turnosResp = localTurnos?.response
                     _uiState.value = HomeUiState.Success(
-                        resumen = cached.resumen,
-                        eventos = cached.eventos,
-                        trabajadores = SessionManager.getCachedTrabajadoresResponse().orEmpty(),
-                        fechaReferencia = cached.fechaReferencia,
+                        resumen = turnosResp?.resumen ?: ResumenNotificacionesDto(),
+                        eventos = turnosResp?.eventos ?: emptyList(),
+                        trabajadores = localTrabajadores?.trabajadores ?: emptyList(),
+                        fechaReferencia = turnosResp?.fechaReferencia ?: fechaConsulta,
                         isOffline = true,
-                        offlineTimestamp = SessionManager.getCacheTimestamp(),
-                        descartadas = SessionManager.getDescartadasIds()
+                        offlineTimestamp = localTurnos?.lastSyncTimestamp
+                            ?: localTrabajadores?.lastSyncTimestamp
+                            ?: 0L,
+                        descartadas = turnosResp?.descartadas?.toSet() ?: AsistenciaRepository.getDescartadasIds()
                     )
                 } else {
                     _uiState.value = HomeUiState.Error(
-                        e.localizedMessage ?: "No se pudo conectar con el servidor (https://asistenciamina.duckdns.org)"
+                        "Sin conexión y sin datos guardados localmente aún. Conéctate una vez para descargar la información."
                     )
                 }
             }
@@ -123,21 +139,12 @@ class HomeViewModel : ViewModel() {
     }
 
     fun descartarNotificaciones(ids: List<String>) {
-        // 1. Inmediato en local para UI fluida y sin latencia
-        SessionManager.descartarNotificaciones(ids)
         val current = _uiState.value
         if (current is HomeUiState.Success) {
             _uiState.value = current.copy(descartadas = current.descartadas + ids)
         }
-        // 2. Sincronizar asíncronamente con el backend en el VPS
         viewModelScope.launch {
-            try {
-                ApiClient.apiService.descartarNotificaciones(
-                    com.mars.asistenciamina.data.models.DescartarNotificacionesRequest(ids = ids)
-                )
-            } catch (e: Exception) {
-                // Modo offline o sin red: queda persistido en SessionManager
-            }
+            AsistenciaRepository.descartarNotificaciones(ids)
         }
     }
 
@@ -146,19 +153,12 @@ class HomeViewModel : ViewModel() {
     }
 
     fun restaurarNotificaciones() {
-        // 1. Inmediato en local
-        SessionManager.restaurarNotificaciones()
         val current = _uiState.value
         if (current is HomeUiState.Success) {
             _uiState.value = current.copy(descartadas = emptySet())
         }
-        // 2. Sincronizar asíncronamente con el backend en el VPS
         viewModelScope.launch {
-            try {
-                ApiClient.apiService.restaurarNotificaciones()
-            } catch (e: Exception) {
-                // Modo offline
-            }
+            AsistenciaRepository.restaurarNotificaciones()
         }
     }
 }

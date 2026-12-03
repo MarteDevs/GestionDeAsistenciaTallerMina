@@ -2,8 +2,7 @@ package com.mars.asistenciamina.ui.screens.trabajadores
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.mars.asistenciamina.data.api.ApiClient
-import com.mars.asistenciamina.data.local.SessionManager
+import com.mars.asistenciamina.data.local.db.AsistenciaRepository
 import com.mars.asistenciamina.data.models.TrabajadorDto
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,43 +25,58 @@ class TrabajadoresViewModel : ViewModel() {
     val uiState: StateFlow<TrabajadoresUiState> = _uiState.asStateFlow()
 
     init {
-        // Carga inicial instantánea desde caché si existe
-        val cached = SessionManager.getCachedTrabajadoresResponse()
-        if (!cached.isNullOrEmpty()) {
-            _uiState.value = TrabajadoresUiState.Success(
-                trabajadores = cached,
-                isOffline = false,
-                offlineTimestamp = SessionManager.getCacheTimestamp()
-            )
+        cargarDesdeRoomYSincronizar()
+    }
+
+    private fun cargarDesdeRoomYSincronizar() {
+        viewModelScope.launch {
+            val local = AsistenciaRepository.getTrabajadoresLocal()
+            if (local != null && local.trabajadores.isNotEmpty()) {
+                _uiState.value = TrabajadoresUiState.Success(
+                    trabajadores = local.trabajadores,
+                    isOffline = false,
+                    offlineTimestamp = local.lastSyncTimestamp
+                )
+            }
+            cargarColaboradores()
         }
-        cargarColaboradores()
     }
 
     fun cargarColaboradores() {
         viewModelScope.launch {
             if (_uiState.value !is TrabajadoresUiState.Success) {
-                _uiState.value = TrabajadoresUiState.Loading
+                val local = AsistenciaRepository.getTrabajadoresLocal()
+                if (local != null && local.trabajadores.isNotEmpty()) {
+                    _uiState.value = TrabajadoresUiState.Success(
+                        trabajadores = local.trabajadores,
+                        isOffline = false,
+                        offlineTimestamp = local.lastSyncTimestamp
+                    )
+                } else {
+                    _uiState.value = TrabajadoresUiState.Loading
+                }
             }
-            try {
-                val response = ApiClient.apiService.getTrabajadores(incluirInactivos = false)
-                SessionManager.cacheTrabajadoresResponse(response.data)
 
+            try {
+                // Descargar desde API y persistir en Room SQLite
+                val synced = AsistenciaRepository.syncTrabajadoresFromApi()
                 _uiState.value = TrabajadoresUiState.Success(
-                    trabajadores = response.data,
+                    trabajadores = synced.trabajadores,
                     isOffline = false,
-                    offlineTimestamp = System.currentTimeMillis()
+                    offlineTimestamp = synced.lastSyncTimestamp
                 )
             } catch (e: Exception) {
-                val cached = SessionManager.getCachedTrabajadoresResponse()
-                if (!cached.isNullOrEmpty()) {
+                // Sin conexión: leer directamente desde Room SQLite
+                val local = AsistenciaRepository.getTrabajadoresLocal()
+                if (local != null && local.trabajadores.isNotEmpty()) {
                     _uiState.value = TrabajadoresUiState.Success(
-                        trabajadores = cached,
+                        trabajadores = local.trabajadores,
                         isOffline = true,
-                        offlineTimestamp = SessionManager.getCacheTimestamp()
+                        offlineTimestamp = local.lastSyncTimestamp
                     )
                 } else {
                     _uiState.value = TrabajadoresUiState.Error(
-                        e.localizedMessage ?: "Error al obtener colaboradores"
+                        "Sin conexión y sin colaboradores guardados localmente aún. Conéctate una vez para descargar la información."
                     )
                 }
             }

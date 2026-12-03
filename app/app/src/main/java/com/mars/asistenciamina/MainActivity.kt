@@ -37,6 +37,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mars.asistenciamina.data.local.SessionManager
+import com.mars.asistenciamina.data.local.db.AsistenciaRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.mars.asistenciamina.data.models.TrabajadorDto
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -63,6 +67,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SessionManager.init(this)
+        AsistenciaRepository.init(this)
         NotificationHelper.createNotificationChannel(this)
         setupBackgroundRelevosWorker()
         enableEdgeToEdge()
@@ -199,6 +204,9 @@ fun AsistenciaMinaApp() {
                             onNavigateToTrabajadores = { currentTab = NavigationTab.EQUIPO },
                             onLogout = {
                                 SessionManager.clearSession()
+                                CoroutineScope(Dispatchers.IO).launch {
+                                    AsistenciaRepository.clearAllLocalData()
+                                }
                                 isAuthenticated = false
                             }
                         )

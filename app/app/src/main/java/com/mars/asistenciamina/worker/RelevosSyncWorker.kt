@@ -4,11 +4,14 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.mars.asistenciamina.data.api.ApiClient
 import com.mars.asistenciamina.data.local.SessionManager
+import com.mars.asistenciamina.data.local.db.AsistenciaRepository
 import com.mars.asistenciamina.util.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class RelevosSyncWorker(
     appContext: Context,
@@ -18,6 +21,7 @@ class RelevosSyncWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val context = applicationContext
         SessionManager.init(context)
+        AsistenciaRepository.init(context)
 
         // Si el usuario no ha iniciado sesión, no hay token para consultar
         val token = SessionManager.getToken()
@@ -27,17 +31,21 @@ class RelevosSyncWorker(
         }
 
         try {
-            Log.d(TAG, "RelevosSyncWorker: Consultando relevos en segundo plano (Régimen 30x10)...")
-            val response = ApiClient.apiService.getProximosTurnos(diasVentana = 7)
-            val eventos = response.eventos
+            Log.d(TAG, "RelevosSyncWorker: Sincronizando relevos y colaboradores con Room SQLite...")
+            val hoyIso = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            val turnosSynced = AsistenciaRepository.syncTurnosFromApi(fechaReferencia = hoyIso, diasVentana = 7)
+            val eventos = turnosSynced.response.eventos
+
+            // Actualizar también colaboradores y descansos en Room SQLite
+            try {
+                AsistenciaRepository.syncTrabajadoresFromApi()
+            } catch (_: Exception) {
+                // No fallar todo el worker si falla la descarga secundaria
+            }
 
             if (eventos.isNotEmpty()) {
-                // Actualizar caché para que la app tenga los datos listos aunque no haya señal después
-                SessionManager.cacheTurnosResponse(response)
-
-                // Disparar las alertas de guardia (Día 0 urgente con sonido especial, Día 1 y Día 2)
                 NotificationHelper.notifyUpcomingShifts(context, eventos)
-                Log.d(TAG, "RelevosSyncWorker: Se procesaron ${eventos.size} alertas de guardia exitosamente.")
+                Log.d(TAG, "RelevosSyncWorker: Se procesaron ${eventos.size} alertas y se guardaron en Room.")
             } else {
                 Log.d(TAG, "RelevosSyncWorker: Sin novedades de relevo para los próximos días.")
             }
