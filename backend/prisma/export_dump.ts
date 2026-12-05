@@ -47,7 +47,7 @@ async function dump() {
   sql += `  \`username\` VARCHAR(100) NULL,\n`;
   sql += `  \`password\` VARCHAR(255) NOT NULL,\n`;
   sql += `  \`nombres\` VARCHAR(150) NOT NULL,\n`;
-  sql += `  \`rol\` ENUM('ADMIN', 'SUPERVISOR', 'TRABAJADOR') NOT NULL DEFAULT 'SUPERVISOR',\n`;
+  sql += `  \`rol\` ENUM('ADMIN', 'SUPERVISOR', 'SECRETARIA', 'TRABAJADOR') NOT NULL DEFAULT 'SUPERVISOR',\n`;
   sql += `  \`estado\` ENUM('PENDIENTE', 'ACTIVO', 'RECHAZADO') NOT NULL DEFAULT 'PENDIENTE',\n`;
   sql += `  \`aprobado_en\` DATETIME NULL,\n`;
   sql += `  \`created_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),\n`;

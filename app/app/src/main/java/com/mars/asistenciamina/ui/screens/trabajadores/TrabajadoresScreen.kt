@@ -206,8 +206,10 @@ fun TrabajadoresScreen(
                 }
 
                 is TrabajadoresUiState.Success -> {
-                    val filtered = uiState.trabajadores.filter {
-                        it.nombres.contains(searchQuery, ignoreCase = true)
+                    val filtered = remember(uiState.trabajadores, searchQuery) {
+                        uiState.trabajadores.filter {
+                            it.nombres.contains(searchQuery, ignoreCase = true)
+                        }
                     }
 
                     LazyColumn(
@@ -298,16 +300,11 @@ fun TrabajadoresScreen(
                             )
                         }
 
-                        items(filtered) { trabajador ->
-                            AnimatedVisibility(
-                                visible = true,
-                                enter = fadeIn() + slideInVertically()
-                            ) {
-                                CardTrabajadorItem(
-                                    trabajador = trabajador,
-                                    onClick = { onSelectTrabajador(trabajador) }
-                                )
-                            }
+                        items(filtered, key = { it.id }) { trabajador ->
+                            CardTrabajadorItem(
+                                trabajador = trabajador,
+                                onClick = { onSelectTrabajador(trabajador) }
+                            )
                         }
                     }
                 }

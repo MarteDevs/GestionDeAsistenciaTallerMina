@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -125,6 +127,8 @@ object AsistenciaRepository {
                 excepcionesLocales = excepcionesLocales
             )
         }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
     }
 
     private data class DashboardBaseData(
@@ -196,6 +200,8 @@ object AsistenciaRepository {
                 lastSyncTimestamp = meta?.lastSyncTimestamp ?: 0L
             )
         }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
     }
 
     fun observeExcepcionesTrabajador(trabajadorId: Int): Flow<List<ExcepcionLocalEntity>> {
@@ -221,6 +227,7 @@ object AsistenciaRepository {
                 }
             }
         }
+        SessionManager.clearLegacyDataCache()
     }
 
     // --- SINCRONIZACIÓN UNIFICADA (OUTBOX + DESCARGA API -> ROOM) ---
@@ -248,7 +255,6 @@ object AsistenciaRepository {
                 val trabResp = ApiClient.apiService.getTrabajadores(incluirInactivos = false)
                 val now = System.currentTimeMillis()
                 saveTrabajadoresToRoom(trabResp.data, now)
-                SessionManager.cacheTrabajadoresResponse(trabResp.data)
 
                 // 3. Descargar eventos/turnos próximos desde el servidor
                 val hoyIso = LocalDate.now().toString()
@@ -266,7 +272,6 @@ object AsistenciaRepository {
                         timestamp = now,
                         reconcileDescartadas = shouldReconcile
                     )
-                    SessionManager.cacheTurnosResponse(turnosResp)
                     if (shouldReconcile) {
                         SessionManager.replaceDescartadasIds(turnosResp.descartadas)
                     }
@@ -278,7 +283,7 @@ object AsistenciaRepository {
                 throw e
             } catch (e: HttpException) {
                 when (e.code()) {
-                    401 -> {
+                    401, 403 -> {
                         SessionManager.clearSession()
                         clearAllLocalDataLocked()
                         SyncResult.Unauthorized
@@ -640,12 +645,13 @@ object AsistenciaRepository {
                 }
             }
 
+        val trabajadoresById = trabajadores.associateBy { it.id }
         excepcionesLocales.forEach { exc ->
             val f = runCatching { LocalDate.parse(exc.fecha.take(10)) }.getOrNull() ?: return@forEach
             if (!f.isBefore(hoy) && !f.isAfter(limite) && exc.tipo == "VENTA_DESCANSO") {
                 val diff = ChronoUnit.DAYS.between(hoy, f).toInt()
                 if (diff == 0) ventasHoyPorTrabajador.add(exc.trabajadorId)
-                val trab = trabajadores.firstOrNull { it.id == exc.trabajadorId }
+                val trab = trabajadoresById[exc.trabajadorId]
                 val idEsperado = "venta-${exc.trabajadorId}-${exc.fecha}"
                 if (trab != null && eventosEspecialesVigentes.none { it.id == idEsperado }) {
                     eventosEspecialesVigentes.add(

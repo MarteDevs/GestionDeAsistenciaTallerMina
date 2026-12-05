@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Bell, Calendar, AlertCircle, CheckCircle2, Clock, CheckCheck, RotateCcw, X, Sparkles } from 'lucide-react';
+import {
+  Bell,
+  Calendar,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  CheckCheck,
+  RotateCcw,
+  X,
+  Sparkles,
+  Briefcase,
+  DollarSign
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 interface EventoNotificacion {
@@ -7,7 +19,7 @@ interface EventoNotificacion {
   trabajadorId: number;
   trabajadorNombre: string;
   area?: string;
-  tipo: 'INICIO_DESCANSO' | 'FIN_DESCANSO' | 'EN_DESCANSO' | 'VENTA_ACTIVA' | 'PERMISO_ACTIVO';
+  tipo: 'INICIO_DESCANSO' | 'FIN_DESCANSO' | 'EN_DESCANSO' | 'RETORNO_HOY' | 'VENTA_ACTIVA' | 'PERMISO_ACTIVO';
   titulo: string;
   descripcion: string;
   fecha: string;
@@ -32,6 +44,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
   const [abierto, setAbierto] = useState(false);
   const [cargando, setCargando] = useState(false);
   const [procesandoAccion, setProcesandoAccion] = useState(false);
+  const [errorBell, setErrorBell] = useState<string | null>(null);
   const [fechaReferencia, setFechaReferencia] = useState(() => {
     const hoy = new Date();
     const anio = hoy.getFullYear() >= 2026 ? hoy.getFullYear() : 2026;
@@ -45,53 +58,61 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const cargarNotificaciones = async () => {
-    if (!token) return;
+    if (!token || !fechaReferencia) return;
     try {
       setCargando(true);
+      setErrorBell(null);
       const res = await fetch(
         `/api/notificaciones/proximos-turnos?fechaReferencia=${encodeURIComponent(
           fechaReferencia
         )}&diasVentana=7`,
         {
-          headers: {
-            Authorization: `Bearer ${token}`
-          }
+          headers: { Authorization: `Bearer ${token}` },
         }
       );
-      if (res.ok) {
-        const json = await res.json();
-        const rawEventos = json.data || json.eventos || [];
-        const stats = json.estadisticas || json.resumen || null;
-        const descartadasServidor: string[] = json.descartadas || [];
-        
-        const adaptados: EventoNotificacion[] = rawEventos.map((e: any) => ({
-          id: e.id || `${e.tipo}-${e.trabajadorId}-${e.fechaEvento || e.fecha}`,
-          trabajadorId: e.trabajadorId,
-          trabajadorNombre: e.nombres || e.trabajadorNombre,
-          area: e.area,
-          tipo: e.tipo,
-          titulo: e.descripcion,
-          descripcion: e.descripcion,
-          fecha: e.fechaEvento || e.fecha,
-          diasRestantes: e.diasRestantes,
-          esHoy: e.diasRestantes === 0,
-        }));
-        
-        setEventos(adaptados);
-        setDescartadasIds(descartadasServidor);
-
-        if (stats) {
-          setResumen({
-            total: stats.totalEventos ?? stats.total ?? 0,
-            hoy: stats.hoy ?? 0,
-            inicianDescansoProximos: stats.iniciosDescanso ?? stats.inicianDescansoProximos ?? 0,
-            retornanTrabajoProximos: stats.finesDescanso ?? stats.retornanTrabajoProximos ?? 0,
-            ventasOPermisosActivos: stats.ventas ?? stats.ventasOPermisosActivos ?? 0,
-          });
-        }
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
       }
-    } catch (err) {
-      console.error('Error al cargar notificaciones:', err);
+      if (!res.ok) {
+        throw new Error(`Error HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      const rawEventos = json.data || json.eventos || [];
+      const stats = json.estadisticas || json.resumen || null;
+      const descartadasServidor: string[] = json.descartadas || [];
+
+      const adaptados: EventoNotificacion[] = rawEventos.map((e: any) => ({
+        id: e.id || `${e.tipo}-${e.trabajadorId}-${e.fechaEvento || e.fecha}`,
+        trabajadorId: e.trabajadorId,
+        trabajadorNombre: e.nombres || e.trabajadorNombre,
+        area: e.area,
+        tipo: e.tipo,
+        titulo: e.descripcion,
+        descripcion: e.descripcion,
+        fecha: e.fechaEvento || e.fecha,
+        diasRestantes: e.diasRestantes,
+        esHoy: Boolean(e.esHoy || e.diasRestantes === 0),
+      }));
+
+      setEventos(adaptados);
+      setDescartadasIds(descartadasServidor);
+
+      const ventasYPermisos = adaptados.filter(
+        (ev) => ev.tipo === 'VENTA_ACTIVA' || ev.tipo === 'PERMISO_ACTIVO'
+      ).length;
+
+      if (stats) {
+        setResumen({
+          total: stats.totalEventos ?? stats.total ?? adaptados.length,
+          hoy: stats.hoy ?? 0,
+          inicianDescansoProximos: stats.iniciosDescanso ?? stats.inicianDescansoProximos ?? 0,
+          retornanTrabajoProximos: stats.finesDescanso ?? stats.retornanTrabajoProximos ?? 0,
+          ventasOPermisosActivos: Math.max(stats.ventas ?? 0, ventasYPermisos),
+        });
+      }
+    } catch {
+      setErrorBell('No se pudieron cargar las alertas.');
     } finally {
       setCargando(false);
     }
@@ -102,6 +123,12 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
       cargarNotificaciones();
     }
   }, [token, isAuthenticated, fechaReferencia]);
+
+  useEffect(() => {
+    const onNotifUpdated = () => cargarNotificaciones();
+    window.addEventListener('notificaciones:updated', onNotifUpdated);
+    return () => window.removeEventListener('notificaciones:updated', onNotifUpdated);
+  }, [token, fechaReferencia]);
 
   // Cerrar dropdown al hacer click afuera
   useEffect(() => {
@@ -114,27 +141,34 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Eventos activos (no descartados)
   const eventosActivos = eventos.filter((ev) => !descartadasIds.includes(ev.id));
   const totalActivas = eventosActivos.length;
 
   const handleDescartarTodas = async () => {
-    if (!token || eventos.length === 0) return;
+    if (!token || eventos.length === 0 || procesandoAccion) return;
+    const prevDescartadas = descartadasIds;
+    const allIds = eventos.map((e) => e.id);
+    setProcesandoAccion(true);
+    setErrorBell(null);
+    setDescartadasIds(allIds);
     try {
-      setProcesandoAccion(true);
-      const allIds = eventos.map((e) => e.id);
-      setDescartadasIds(allIds);
-
-      await fetch('/api/notificaciones/descartar', {
+      const res = await fetch('/api/notificaciones/descartar', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ ids: allIds })
+        body: JSON.stringify({ ids: allIds }),
       });
-    } catch (err) {
-      console.error('Error al descartar notificaciones:', err);
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
+      }
+      if (!res.ok) throw new Error('Error al limpiar');
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
+    } catch {
+      setDescartadasIds(prevDescartadas);
+      setErrorBell('No se pudieron limpiar las notificaciones.');
     } finally {
       setProcesandoAccion(false);
     }
@@ -142,36 +176,50 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
 
   const handleDescartarUna = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!token) return;
+    if (!token || descartadasIds.includes(id)) return;
+    const prev = descartadasIds;
+    setDescartadasIds((curr) => (curr.includes(id) ? curr : [...curr, id]));
     try {
-      setDescartadasIds((prev) => [...prev, id]);
-      await fetch('/api/notificaciones/descartar', {
+      const res = await fetch('/api/notificaciones/descartar', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ id })
+        body: JSON.stringify({ id }),
       });
-    } catch (err) {
-      console.error('Error al descartar notificación:', err);
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
+      }
+      if (!res.ok) throw new Error('Error al descartar');
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
+    } catch {
+      setDescartadasIds(prev);
+      setErrorBell('No se pudo descartar la alerta.');
     }
   };
 
   const handleRestaurarTodas = async () => {
-    if (!token) return;
+    if (!token || procesandoAccion) return;
+    const prev = descartadasIds;
+    setProcesandoAccion(true);
+    setErrorBell(null);
+    setDescartadasIds([]);
     try {
-      setProcesandoAccion(true);
-      setDescartadasIds([]);
-      await fetch('/api/notificaciones/restaurar', {
+      const res = await fetch('/api/notificaciones/restaurar', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`
-        }
+        headers: { Authorization: `Bearer ${token}` },
       });
-      await cargarNotificaciones();
-    } catch (err) {
-      console.error('Error al restaurar notificaciones:', err);
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
+      }
+      if (!res.ok) throw new Error('Error al restaurar');
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
+    } catch {
+      setDescartadasIds(prev);
+      setErrorBell('No se pudieron restaurar las notificaciones.');
     } finally {
       setProcesandoAccion(false);
     }
@@ -181,8 +229,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
 
   return (
     <div className="relative" ref={dropdownRef}>
-      {/* Botón Campana con Badge Dinámico */}
       <button
+        type="button"
         onClick={() => setAbierto(!abierto)}
         className={`relative p-2 rounded-xl transition border ${
           abierto
@@ -190,6 +238,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
             : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800'
         }`}
         title="Alertas de Próximos Turnos y Descansos"
+        aria-label="Alertas de Próximos Turnos"
       >
         <Bell className="w-4 h-4" />
         {totalActivas > 0 && (
@@ -199,10 +248,9 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
         )}
       </button>
 
-      {/* Dropdown Panel - Diseño Perfeccionado y Equilibrado */}
       {abierto && (
-        <div className="absolute right-0 mt-2 w-[420px] max-w-[92vw] bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl shadow-black/80 z-50 overflow-hidden text-slate-200 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150">
-          {/* Header Principal */}
+        <div className="fixed inset-x-3 top-16 sm:absolute sm:inset-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[420px] bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl shadow-black/80 z-50 overflow-hidden text-slate-200 backdrop-blur-xl animate-in fade-in">
+          {/* Header */}
           <div className="p-3.5 border-b border-slate-800/80 bg-slate-950/80 flex items-center justify-between gap-2">
             <div className="flex items-center space-x-2.5 min-w-0">
               <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
@@ -214,7 +262,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
                 </h4>
                 <p className="text-[10.5px] text-slate-400">
                   {totalActivas > 0 ? (
-                    <span className="text-amber-400 font-semibold">{totalActivas} alerta(s) pendiente(s)</span>
+                    <span className="text-amber-400 font-semibold">{totalActivas} alerta(s) activa(s)</span>
                   ) : (
                     <span className="text-emerald-400 font-semibold">Bandeja al día (sincronizada)</span>
                   )}
@@ -222,10 +270,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
               </div>
             </div>
 
-            {/* Acciones: Limpiar / Restaurar */}
             <div className="flex items-center space-x-1.5 shrink-0">
-              {totalActivas > 0 ? (
+              {totalActivas > 0 && (
                 <button
+                  type="button"
                   onClick={handleDescartarTodas}
                   disabled={procesandoAccion}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 transition flex items-center space-x-1 disabled:opacity-50"
@@ -234,8 +282,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
                   <CheckCheck className="w-3.5 h-3.5" />
                   <span>Limpiar</span>
                 </button>
-              ) : eventos.length > 0 ? (
+              )}
+              {descartadasIds.length > 0 && (
                 <button
+                  type="button"
                   onClick={handleRestaurarTodas}
                   disabled={procesandoAccion}
                   className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition flex items-center space-x-1 disabled:opacity-50"
@@ -244,12 +294,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Restaurar</span>
                 </button>
-              ) : null}
-
+              )}
               <button
+                type="button"
                 onClick={() => setAbierto(false)}
                 className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
                 title="Cerrar"
+                aria-label="Cerrar alertas"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -260,45 +311,47 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
           <div className="px-3.5 py-2 bg-slate-950/40 border-b border-slate-800/60 flex items-center justify-between text-[11px]">
             <span className="text-slate-400 flex items-center space-x-1">
               <Calendar className="w-3.5 h-3.5 text-amber-400" />
-              <span>Simular fecha de hoy:</span>
+              <span>Fecha de consulta:</span>
             </span>
             <div className="flex items-center space-x-1.5 bg-slate-900 px-2 py-0.5 rounded-md border border-slate-800">
               <input
                 type="date"
                 value={fechaReferencia}
-                onChange={(e) => setFechaReferencia(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value) setFechaReferencia(e.target.value);
+                }}
                 className="bg-transparent text-[10.5px] text-slate-200 font-mono outline-none cursor-pointer"
                 title="Cambiar fecha de referencia para simular relevos"
               />
             </div>
           </div>
 
-          {/* Quick Stats Pill */}
+          {errorBell && (
+            <div className="px-3.5 py-2 bg-rose-950/60 border-b border-rose-800/50 text-[11px] text-rose-300">
+              {errorBell}
+            </div>
+          )}
+
+          {/* Quick Stats */}
           {resumen && totalActivas > 0 && (
             <div className="grid grid-cols-3 gap-1 px-3 py-2 bg-slate-950/30 border-b border-slate-800/40 text-[10px]">
               <div className="bg-slate-900/60 p-1.5 rounded-lg border border-slate-800/60 text-center">
-                <span className="block text-slate-400 text-[9px]">Salidas Mina</span>
-                <span className="font-bold text-amber-400 text-xs">
-                  {resumen.inicianDescansoProximos}
-                </span>
+                <span className="block text-slate-400 text-[9px]">Salen a Descanso</span>
+                <span className="font-bold text-amber-400 text-xs">{resumen.inicianDescansoProximos}</span>
               </div>
               <div className="bg-slate-900/60 p-1.5 rounded-lg border border-slate-800/60 text-center">
-                <span className="block text-slate-400 text-[9px]">Retornos Trabajo</span>
-                <span className="font-bold text-cyan-400 text-xs">
-                  {resumen.retornanTrabajoProximos}
-                </span>
+                <span className="block text-slate-400 text-[9px]">En Descanso / Suben</span>
+                <span className="font-bold text-violet-400 text-xs">{resumen.retornanTrabajoProximos}</span>
               </div>
               <div className="bg-slate-900/60 p-1.5 rounded-lg border border-slate-800/60 text-center">
                 <span className="block text-slate-400 text-[9px]">VD / Permisos</span>
-                <span className="font-bold text-emerald-400 text-xs">
-                  {resumen.ventasOPermisosActivos}
-                </span>
+                <span className="font-bold text-emerald-400 text-xs">{resumen.ventasOPermisosActivos}</span>
               </div>
             </div>
           )}
 
-          {/* Lista de Eventos o Estado Vacío */}
-          <div className="max-h-84 overflow-y-auto divide-y divide-slate-800/50 custom-scrollbar p-1.5">
+          {/* Lista de Eventos */}
+          <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/50 p-1.5">
             {cargando ? (
               <div className="p-8 text-center text-xs text-slate-400">
                 <div className="inline-block animate-spin w-5 h-5 border-2 border-amber-500 border-t-transparent rounded-full mb-2"></div>
@@ -309,16 +362,16 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
                 <div className="w-12 h-12 mx-auto rounded-full bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400 mb-3">
                   <CheckCircle2 className="w-6 h-6" />
                 </div>
-                <h5 className="text-xs font-bold text-white mb-1">
-                  ¡Bandeja de Alertas Limpia!
-                </h5>
+                <h5 className="text-xs font-bold text-white mb-1">¡Bandeja de Alertas Limpia!</h5>
                 <p className="text-[11px] text-slate-400 max-w-xs mx-auto leading-relaxed mb-3">
-                  Has revisado o limpiado todas las alertas de guardia. Los cambios se sincronizan en tiempo real con la app móvil.
+                  Has revisado o limpiado todas las alertas de guardia. Sincronizado con la app móvil.
                 </p>
                 {eventos.length > 0 && (
                   <button
+                    type="button"
                     onClick={handleRestaurarTodas}
-                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
+                    disabled={procesandoAccion}
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition disabled:opacity-50"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Restaurar {eventos.length} alertas archivadas</span>
@@ -327,65 +380,102 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
               </div>
             ) : (
               eventosActivos.map((ev) => {
+                const esRetornoHoy = ev.tipo === 'RETORNO_HOY';
                 const esSalida = ev.tipo === 'INICIO_DESCANSO';
                 const esRetorno = ev.tipo === 'FIN_DESCANSO' || ev.tipo === 'EN_DESCANSO';
                 const esVD = ev.tipo === 'VENTA_ACTIVA';
 
+                const textoTiempo = esRetornoHoy
+                  ? '¡Laborando hoy!'
+                  : esRetorno
+                  ? ev.diasRestantes <= 0
+                    ? 'Retorna mañana'
+                    : `Retorna en ${ev.diasRestantes + 1}d`
+                  : esSalida
+                  ? ev.diasRestantes <= 0
+                    ? 'Baja hoy'
+                    : ev.diasRestantes === 1
+                    ? 'Baja mañana'
+                    : `Baja en ${ev.diasRestantes}d`
+                  : ev.esHoy
+                  ? '¡Hoy!'
+                  : `en ${ev.diasRestantes}d`;
+
                 return (
                   <div
                     key={ev.id}
-                    onClick={() => onSelectFecha && onSelectFecha(ev.fecha)}
-                    className="p-2.5 rounded-xl hover:bg-slate-800/60 transition cursor-pointer flex items-start space-x-2.5 group relative"
+                    onClick={() => {
+                      if (onSelectFecha) {
+                        onSelectFecha(ev.fecha);
+                        setAbierto(false);
+                      }
+                    }}
+                    className={`p-2.5 rounded-xl hover:bg-slate-800/60 transition ${
+                      onSelectFecha ? 'cursor-pointer' : 'cursor-default'
+                    } flex items-start space-x-2.5 group relative`}
                   >
                     <div
                       className={`mt-0.5 p-1.5 rounded-lg shrink-0 ${
-                        esSalida
+                        esRetornoHoy
+                          ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                          : esSalida
                           ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
                           : esRetorno
-                          ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30'
+                          ? 'bg-violet-500/20 text-violet-400 border border-violet-500/30'
                           : esVD
                           ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
                           : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
                       }`}
                     >
-                      {esSalida ? (
+                      {esRetornoHoy ? (
+                        <Briefcase className="w-3.5 h-3.5" />
+                      ) : esSalida ? (
                         <CheckCircle2 className="w-3.5 h-3.5" />
                       ) : esRetorno ? (
                         <Clock className="w-3.5 h-3.5" />
+                      ) : esVD ? (
+                        <DollarSign className="w-3.5 h-3.5" />
                       ) : (
                         <AlertCircle className="w-3.5 h-3.5" />
                       )}
                     </div>
 
-                    <div className="flex-1 min-w-0 pr-4">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11.5px] font-bold text-white truncate max-w-[200px]">
+                    <div className="flex-1 min-w-0 pr-5">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11.5px] font-bold text-white truncate">
                           {ev.trabajadorNombre}
                         </span>
                         <span
-                          className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded ${
-                            ev.esHoy
+                          className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                            esRetornoHoy
+                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-black'
+                              : ev.esHoy
                               ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30 font-black'
                               : 'bg-slate-800 text-slate-300'
                           }`}
                         >
-                          {ev.esHoy ? '¡Hoy!' : `en ${ev.diasRestantes}d`}
+                          {textoTiempo}
                         </span>
                       </div>
                       <div className="text-[10px] text-slate-300 font-medium mt-0.5 leading-snug">
                         {ev.descripcion}
                       </div>
                       <div className="flex items-center space-x-2 text-[9px] text-slate-400 mt-1">
-                        <span className="font-mono text-slate-400">📅 {ev.fecha}</span>
-                        {ev.area && <span className="bg-slate-800/80 px-1.5 py-0.2 rounded text-[8.5px] text-slate-400">{ev.area}</span>}
+                        <span className="font-mono text-slate-400">{ev.fecha}</span>
+                        {ev.area && (
+                          <span className="bg-slate-800/80 px-1.5 py-0.5 rounded text-[8.5px] text-slate-400">
+                            {ev.area}
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    {/* Botón Descartar Individual (✕) */}
                     <button
+                      type="button"
                       onClick={(e) => handleDescartarUna(ev.id, e)}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition absolute right-2 top-2"
+                      className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 p-1 rounded-md text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition absolute right-2 top-2"
                       title="Descartar esta notificación"
+                      aria-label="Descartar notificación"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -395,10 +485,9 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({ onSelectFech
             )}
           </div>
 
-          {/* Footer Informativo */}
           <div className="p-2 border-t border-slate-800 bg-slate-950/70 text-center flex items-center justify-center space-x-1.5 text-[9.5px] text-slate-400">
             <Sparkles className="w-3 h-3 text-amber-400" />
-            <span>Sincronizado bidireccionalmente con la aplicación móvil Android</span>
+            <span>Sincronizado en tiempo real con la app móvil Android</span>
           </div>
         </div>
       )}

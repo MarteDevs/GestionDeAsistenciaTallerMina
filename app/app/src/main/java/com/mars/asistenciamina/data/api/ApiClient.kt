@@ -1,5 +1,6 @@
 package com.mars.asistenciamina.data.api
 
+import com.mars.asistenciamina.BuildConfig
 import com.mars.asistenciamina.data.local.SessionManager
 import com.mars.asistenciamina.data.local.db.AsistenciaRepository
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +26,7 @@ object ApiClient {
     }
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
-        level = HttpLoggingInterceptor.Level.BODY
+        level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY else HttpLoggingInterceptor.Level.NONE
     }
 
     private val authInterceptor = Interceptor { chain ->
@@ -36,7 +37,11 @@ object ApiClient {
             builder.header("Authorization", "Bearer $token")
         }
         val response = chain.proceed(builder.build())
-        if (response.code == 401 && !original.url.encodedPath.endsWith("auth/login")) {
+        val path = original.url.encodedPath
+        val esRutaLecturaProtegida = path.contains("notificaciones") ||
+            (original.method == "GET" && path.contains("trabajadores")) ||
+            path.contains("auth/perfil")
+        if (!path.endsWith("auth/login") && (response.code == 401 || (response.code == 403 && esRutaLecturaProtegida))) {
             SessionManager.clearSession()
             CoroutineScope(Dispatchers.IO).launch {
                 AsistenciaRepository.clearAllLocalData()

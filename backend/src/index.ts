@@ -42,7 +42,9 @@ app.post('/api/trabajadores/proyectar-anio', authMiddleware, requireAdmin, Traba
 
 // 4. Administración de Usuarios
 app.get('/api/admin/usuarios', authMiddleware, requireAdmin, AdminController.listarUsuarios);
+app.post('/api/admin/usuarios', authMiddleware, requireAdmin, AdminController.crearUsuario);
 app.put('/api/admin/usuarios/:id/estado', authMiddleware, requireAdmin, AdminController.cambiarEstadoUsuario);
+app.delete('/api/admin/usuarios/:id', authMiddleware, requireAdmin, AdminController.eliminarUsuario);
 
 // 5. Notificaciones y Próximos Turnos (Web & Android)
 app.get('/api/notificaciones/proximos-turnos', authMiddleware, NotificacionesController.obtenerProximosTurnos);

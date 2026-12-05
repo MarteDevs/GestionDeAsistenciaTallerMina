@@ -87,7 +87,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -347,7 +346,7 @@ fun DetalleTrabajadorScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(imageVector = Icons.Default.Info, contentDescription = null, tint = Amber400, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = "RÉGIMEN 20 TRABAJO x 10 DESCANSO", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Amber400)
+                            Text(text = "RÉGIMEN 30 TRABAJO x 10 DESCANSO", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Amber400)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -375,7 +374,7 @@ fun DetalleTrabajadorScreen(
                 )
             }
 
-            itemsIndexed(trabajador.descansos) { index, descanso ->
+            itemsIndexed(trabajador.descansos, key = { _, descanso -> descanso.id }) { index, descanso ->
                 val esSeleccionado = selectedDescanso?.id == descanso.id
                 val hoy = LocalDate.now()
                 val numeroCiclo = index + 1
@@ -539,7 +538,7 @@ fun DetalleTrabajadorScreen(
                     )
                 }
 
-                items(diasDelBloque) { diaIso ->
+                items(diasDelBloque, key = { it }) { diaIso ->
                     val isChecked = selectedFechas.contains(diaIso)
                     val yaVendida = diaIso in fechasYaVendidas
                     val conPermiso = diaIso in fechasConPermiso

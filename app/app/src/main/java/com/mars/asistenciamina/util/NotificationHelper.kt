@@ -101,8 +101,6 @@ object NotificationHelper {
     ) {
         if (!hasNotificationPermission(context)) return
 
-        createNotificationChannel(context)
-
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         }
@@ -133,7 +131,6 @@ object NotificationHelper {
             .setSound(soundUri)
             .setVibrate(if (isUrgent) URGENT_VIBRATION_PATTERN else longArrayOf(0, 250, 150, 250))
             .setContentIntent(pendingIntent)
-            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
 
         try {
@@ -175,6 +172,7 @@ object NotificationHelper {
         val eventosVisibles = eventos.filterNot { descartadasIds.contains(it.id) }
         if (!hasNotificationPermission(context) || eventosVisibles.isEmpty()) return
 
+        createNotificationChannel(context)
         SessionManager.init(context)
         SessionManager.registrarAlertaSonada()
 

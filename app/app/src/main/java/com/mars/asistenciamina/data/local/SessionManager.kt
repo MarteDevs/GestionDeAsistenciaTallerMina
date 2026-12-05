@@ -138,6 +138,16 @@ object SessionManager {
         return prefs?.getLong(KEY_CACHE_TIMESTAMP, 0L) ?: 0L
     }
 
+    /** Elimina los JSON cacheados heredados tras migrar a Room SQLite para liberar heap RAM. */
+    fun clearLegacyDataCache() {
+        prefs?.edit()?.apply {
+            remove(KEY_CACHE_TURNOS)
+            remove(KEY_CACHE_TRABAJADORES)
+            remove(KEY_CACHE_TIMESTAMP)
+            apply()
+        }
+    }
+
     // --- MÉTODOS DE GESTIÓN DE NOTIFICACIONES ---
 
     fun getDescartadasIds(): Set<String> {

@@ -101,7 +101,6 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
@@ -127,7 +126,6 @@ fun HomeScreen(
     var showConfigModal by rememberSaveable { mutableStateOf(false) }
     var showNotificationsModal by rememberSaveable { mutableStateOf(false) }
     val descartadasIds = (state as? HomeUiState.Success)?.descartadas ?: SessionManager.getDescartadasIds()
-    var ultimaAlertaSonadaTimestamp by remember { mutableStateOf(SessionManager.getUltimaAlertaSonadaTimestamp()) }
 
     // Si hay eventos cargados y no está sincronizando en este instante, notificar en barra una vez por sesión
     LaunchedEffect(state) {
@@ -313,9 +311,12 @@ fun HomeScreen(
                         .mapNotNull { obtenerFilaWhiteboard(it, hoyActual) }
                         .sortedBy { it.nombres }
                 }
-                val descansoCount = filasPizarra.count { it.enDescanso }
-                val enMinaCount = filasPizarra.size - descansoCount
-                val ventasCount = uiState.eventos.count { it.tipo == "VENTA_ACTIVA" || it.tipo == "PERMISO_ACTIVO" }
+                val (descansoCount, enMinaCount, ventasCount) = remember(filasPizarra, uiState.eventos) {
+                    val dCount = filasPizarra.count { it.enDescanso }
+                    val eCount = filasPizarra.size - dCount
+                    val vCount = uiState.eventos.count { it.tipo == "VENTA_ACTIVA" || it.tipo == "PERMISO_ACTIVO" }
+                    Triple(dCount, eCount, vCount)
+                }
 
                 // BoxWithConstraints detecta el ancho real: en tableta/landscape centra el
                 // contenido con un ancho máximo en vez de estirar tarjetas de borde a borde.
@@ -606,7 +607,6 @@ fun HomeScreen(
                     NotificationHelper.notifyUpcomingShifts(context, eventos, emptySet())
                     // Las alertas que acaban de sonar se restauran para que se mantengan visibles
                     viewModel.restaurarNotificaciones()
-                    ultimaAlertaSonadaTimestamp = SessionManager.getUltimaAlertaSonadaTimestamp()
                 },
                 onClose = { showNotificationsModal = false }
             )

@@ -83,12 +83,20 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
   const esSoloLectura = usuario?.rol === 'SECRETARIA' || usuario?.rol === 'TRABAJADOR';
 
   const hoyPeru = React.useMemo(() => obtenerFechaHoyPeru(), []);
+  const aniosDisponibles = React.useMemo(() => {
+    const maxAnio = Math.max(2027, hoyPeru.anio + 1);
+    const list: number[] = [];
+    for (let y = 2025; y <= maxAnio; y++) list.push(y);
+    return list;
+  }, [hoyPeru.anio]);
+
   const [anio, setAnio] = useState<number>(() => {
     return hoyPeru.anio >= 2026 ? hoyPeru.anio : 2026;
   });
   const [mes, setMes] = useState<number>(() => hoyPeru.mes);
   const [data, setData] = useState<GrillaData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [errorGrid, setErrorGrid] = useState<string | null>(null);
   const [busqueda, setBusqueda] = useState<string>('');
   const [filtroArea, setFiltroArea] = useState<string>('TODAS');
   
@@ -102,12 +110,14 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
     trabajadorNombre: string;
     fecha: string;
     estadoActual: string;
+    readOnly: boolean;
   }>({
     isOpen: false,
     trabajadorId: 0,
     trabajadorNombre: '',
     fecha: '',
     estadoActual: '',
+    readOnly: false,
   });
 
   const [internalRefresh, setInternalRefresh] = useState(0);
@@ -116,28 +126,34 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setErrorGrid(null);
 
     fetch(`/api/programacion?anio=${anio}&mes=${mes}`, { signal: controller.signal })
-      .then((res) => res.json())
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`Error del servidor (HTTP ${res.status})`);
+        return res.json();
+      })
       .then((json) => {
-        if (json.success) {
-          setData(json.data);
-        }
+        if (!json.success) throw new Error(json.error || 'No se pudo cargar la matriz.');
+        setData(json.data);
       })
       .catch((err) => {
         if (err.name !== 'AbortError') {
-          console.error('Error al cargar la programación:', err);
+          setData(null);
+          setErrorGrid(err.message || 'Error al cargar la programación.');
         }
       })
       .finally(() => {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
 
     return () => controller.abort();
   }, [anio, mes, refreshTrigger, internalRefresh]);
 
   const handleMesAnterior = () => {
-    if (anio <= 2025 && mes === 1) return;
+    if (anio <= aniosDisponibles[0] && mes === 1) return;
     if (mes === 1) {
       setMes(12);
       setAnio((prev) => prev - 1);
@@ -147,7 +163,8 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
   };
 
   const handleMesSiguiente = () => {
-    if (anio >= 2027 && mes === 12) return;
+    const maxAnio = aniosDisponibles[aniosDisponibles.length - 1];
+    if (anio >= maxAnio && mes === 12) return;
     if (mes === 12) {
       setMes(1);
       setAnio((prev) => prev + 1);
@@ -161,13 +178,14 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
     trabajadorNombre: string,
     dia: DiaCalculado
   ) => {
-    if (esSoloLectura) return;
+    if (esSoloLectura && dia.estado !== 'VD' && dia.estado !== 'P') return;
     setModalState({
       isOpen: true,
       trabajadorId,
       trabajadorNombre,
       fecha: dia.fecha,
       estadoActual: dia.estado,
+      readOnly: esSoloLectura,
     });
   };
 
@@ -181,7 +199,7 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
             className={`inline-block rounded-full transition-all ${
               isToday
                 ? 'w-2 h-2 bg-amber-500 shadow-sm ring-2 ring-amber-300/60'
-                : 'w-1.5 h-1.5 bg-slate-200 group-hover:bg-slate-300'
+                : 'w-1.5 h-1.5 bg-slate-300 group-hover:bg-slate-400'
             }`}
           ></span>
         );
@@ -226,6 +244,14 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
     if (isToday) return 'bg-amber-50/90 border-amber-200';
     return 'bg-white border-slate-100';
   };
+
+  const areasDisponibles = React.useMemo(() => {
+    const base = new Set(['Taller Mina', 'Carpintería Externa']);
+    data?.filas.forEach((f) => {
+      if (f.area) base.add(f.area);
+    });
+    return Array.from(base).sort();
+  }, [data]);
 
   const filasFiltradas = data?.filas.filter((f) => {
     const coincideTexto =
@@ -305,7 +331,7 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
   return (
     <div className="w-full space-y-3">
       {/* Barra de Control y Navegación */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+      <div className="no-print bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           {/* Navegador de Fecha */}
           <div className="flex flex-wrap items-center gap-3">
@@ -337,7 +363,7 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
                   onChange={(e) => setAnio(Number(e.target.value))}
                   className="bg-transparent font-bold text-amber-600 text-xs focus:outline-none cursor-pointer"
                 >
-                  {[2025, 2026, 2027].map((a) => (
+                  {aniosDisponibles.map((a) => (
                     <option key={a} value={a}>
                       {a}
                     </option>
@@ -389,8 +415,11 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
                 className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
               >
                 <option value="TODAS">Todas las Áreas</option>
-                <option value="Taller Mina">Taller Mina</option>
-                <option value="Carpintería Externa">Carpintería Externa</option>
+                {areasDisponibles.map((area) => (
+                  <option key={area} value={area}>
+                    {area}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -419,8 +448,10 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
             {/* Botones de Exportación Oficial */}
             <div className="flex items-center space-x-1.5 no-print">
               <button
+                type="button"
+                disabled={loading || !!errorGrid || !data}
                 onClick={exportarExcel}
-                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition hover:scale-[1.02] active:scale-[0.98]"
+                className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-50"
                 title="Descargar planilla oficial en Microsoft Excel (.xlsx)"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -462,7 +493,12 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
       <div className="flex items-center justify-between text-[11px] text-slate-500 px-2 no-print">
         <span className="flex items-center space-x-1">
           <Info className="w-3.5 h-3.5 text-amber-500" />
-          <span><b>Tip Operativo:</b> Pasa el cursor por cualquier fila o día para resaltar el cruce (modo cruz). Haz clic en una celda para vender o registrar permisos en bloque (1, 2, 3 o 5 días).</span>
+          <span>
+            <b>Tip Operativo:</b>{' '}
+            {esSoloLectura
+              ? 'Vista de solo lectura. Haz clic sobre celdas VD o P para consultar su motivo.'
+              : 'Pasa el cursor por cualquier fila o día para resaltar el cruce. Haz clic en una celda para vender (hasta 5 días) o registrar un permiso.'}
+          </span>
         </span>
         <span className="font-semibold text-slate-600">
           Mostrando {filasFiltradas.length} colaboradores
@@ -475,18 +511,30 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
           <div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin"></div>
           <span className="text-xs font-semibold text-slate-600">Cargando matriz mensual...</span>
         </div>
+      ) : errorGrid ? (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-8 text-center text-rose-800 space-y-2">
+          <p className="font-bold text-sm">No se pudo cargar la matriz mensual</p>
+          <p className="text-xs text-rose-600">{errorGrid}</p>
+          <button
+            type="button"
+            onClick={fetchData}
+            className="mt-2 px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition"
+          >
+            Reintentar
+          </button>
+        </div>
       ) : !data ? (
         <div className="bg-white rounded-2xl p-12 text-center border border-slate-200 text-slate-500">
           No hay datos disponibles para el período.
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="overflow-x-auto">
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm print-scroll-visible">
+          <div className="overflow-x-auto max-h-[72vh] print-scroll-visible">
             <table className="w-full border-collapse text-xs text-center select-none table-fixed">
-              <thead>
+              <thead className="sticky top-0 z-30">
                 {/* Cabecera Día de Semana */}
                 <tr className="bg-slate-900 text-slate-300 font-medium">
-                  <th className="sticky left-0 z-30 bg-slate-900 p-2.5 text-left w-[230px] min-w-[230px] max-w-[230px] border-r border-slate-800 tracking-wider uppercase text-[10px]">
+                  <th className="sticky left-0 z-40 bg-slate-900 p-2.5 text-left w-[155px] min-w-[155px] max-w-[155px] sm:w-[230px] sm:min-w-[230px] sm:max-w-[230px] border-r border-slate-800 tracking-wider uppercase text-[10px]">
                     Colaborador / Área
                   </th>
                   {data.encabezados.map((enc) => {
@@ -530,7 +578,7 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
 
                 {/* Cabecera Número de Día */}
                 <tr className="bg-slate-800 text-slate-100 font-bold border-b border-slate-700">
-                  <th className="sticky left-0 z-30 bg-slate-800 p-1.5 px-3 text-left border-r border-slate-700 text-slate-300 text-[10px] w-[230px] min-w-[230px] max-w-[230px]">
+                  <th className="sticky left-0 z-40 bg-slate-800 p-1.5 px-3 text-left border-r border-slate-700 text-slate-300 text-[10px] w-[155px] min-w-[155px] max-w-[155px] sm:w-[230px] sm:min-w-[230px] sm:max-w-[230px]">
                     {MESES[mes - 1].toUpperCase()} {anio}
                   </th>
                   {data.encabezados.map((enc) => {
@@ -576,7 +624,7 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
                     >
                       {/* Columna Colaborador Fija */}
                       <td
-                        className={`sticky left-0 z-20 p-2.5 text-left border-r border-slate-200 transition-colors shadow-[2px_0_5px_rgba(0,0,0,0.02)] w-[230px] min-w-[230px] max-w-[230px] ${
+                        className={`sticky left-0 z-20 p-2 sm:p-2.5 text-left border-r border-slate-200 transition-colors shadow-[2px_0_5px_rgba(0,0,0,0.02)] w-[155px] min-w-[155px] max-w-[155px] sm:w-[230px] sm:min-w-[230px] sm:max-w-[230px] ${
                           isRowHover ? 'bg-amber-50 text-slate-900 font-extrabold' : 'bg-white text-slate-800 font-bold'
                         }`}
                       >
@@ -593,21 +641,28 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
                         const isColHover = hoveredFecha === dia.fecha;
                         const isToday = dia.fecha === hoyPeru.fechaIso;
 
+                        const puedeClick = !esSoloLectura || dia.estado === 'VD' || dia.estado === 'P';
                         return (
                           <td
                             key={dia.fecha}
                             onMouseEnter={() => setHoveredFecha(dia.fecha)}
                             onMouseLeave={() => setHoveredFecha(null)}
                             onClick={() =>
-                              !esSoloLectura && handleCellClick(fila.trabajadorId, fila.nombres, dia)
+                              puedeClick && handleCellClick(fila.trabajadorId, fila.nombres, dia)
                             }
                             title={`${fila.nombres} - ${dia.fecha}${
                               isToday ? ' (HOY)' : ''
                             }\nEstado: ${dia.estado}${
                               dia.motivoExcepcion ? `\nMotivo: ${dia.motivoExcepcion}` : ''
-                            }${!esSoloLectura ? '\n(Clic para vender o aplicar permiso)' : ''}`}
+                            }${
+                              !esSoloLectura
+                                ? '\n(Clic para vender o aplicar permiso)'
+                                : puedeClick
+                                ? '\n(Clic para ver motivo)'
+                                : ''
+                            }`}
                             className={`${
-                              esSoloLectura ? 'cursor-default' : 'cursor-pointer'
+                              puedeClick ? 'cursor-pointer' : 'cursor-default'
                             } p-0.5 transition-all duration-75 text-center w-[32px] min-w-[32px] max-w-[32px] h-9 ${
                               isToday
                                 ? 'border-x-2 border-amber-400/90 shadow-[inset_0_0_0_1px_rgba(245,158,11,0.2)]'
@@ -681,6 +736,7 @@ export const GrillaProgramacion: React.FC<GrillaProgramacionProps> = ({ refreshT
         trabajadorNombre={modalState.trabajadorNombre}
         fecha={modalState.fecha}
         estadoActual={modalState.estadoActual}
+        readOnly={modalState.readOnly}
       />
     </div>
   );

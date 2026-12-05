@@ -40,9 +40,9 @@ class LoginViewModel : ViewModel() {
 
     fun login() {
         val ident = _uiState.value.identificador.trim()
-        val pass = _uiState.value.password.trim()
+        val pass = _uiState.value.password
 
-        if (ident.isBlank() || pass.isBlank()) {
+        if (ident.isBlank() || pass.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "Por favor ingresa tu usuario o correo y contraseña.") }
             return
         }

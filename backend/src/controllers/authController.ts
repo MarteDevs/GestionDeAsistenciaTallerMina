@@ -18,7 +18,24 @@ export class AuthController {
       }
 
       const emailNormalizado = email.toLowerCase().trim();
-      const usernameNormalizado = username ? username.trim() : null;
+      const nombresTrim = nombres.trim();
+      if (!emailNormalizado.includes('@') || nombresTrim.length < 2) {
+        res.status(400).json({
+          success: false,
+          error: 'Ingresa un nombre válido y un correo electrónico válido.',
+        });
+        return;
+      }
+
+      if (String(password).length < 6) {
+        res.status(400).json({
+          success: false,
+          error: 'La contraseña debe tener al menos 6 caracteres.',
+        });
+        return;
+      }
+
+      const usernameNormalizado = username ? username.trim().toUpperCase() : null;
 
       const usuarioExiste = await prisma.usuario.findFirst({
         where: {
@@ -39,14 +56,20 @@ export class AuthController {
 
       const passwordHash = await bcrypt.hash(password, 10);
 
-      // Determinar rol asignado: si se solicita explícitamente o si el nombre/email indica secretaria/asistente
+      // Seguridad: El auto-registro público NUNCA puede otorgar rol ADMIN directamente.
+      // Solo un Administrador puede crear o promover a otro ADMIN.
       let rolAsignado: RolUsuario = RolUsuario.SUPERVISOR;
       const rolSolicitado = req.body.rol;
-      if (rolSolicitado && Object.values(RolUsuario).includes(rolSolicitado)) {
+      const rolesPublicosPermitidos: RolUsuario[] = [
+        RolUsuario.SUPERVISOR,
+        RolUsuario.SECRETARIA,
+        RolUsuario.TRABAJADOR,
+      ];
+      if (rolSolicitado && rolesPublicosPermitidos.includes(rolSolicitado as RolUsuario)) {
         rolAsignado = rolSolicitado as RolUsuario;
       } else if (
-        nombres.toLowerCase().includes('secretaria') ||
-        nombres.toLowerCase().includes('asistente') ||
+        nombresTrim.toLowerCase().includes('secretaria') ||
+        nombresTrim.toLowerCase().includes('asistente') ||
         emailNormalizado.includes('secretaria') ||
         emailNormalizado.includes('asistente')
       ) {
@@ -58,7 +81,7 @@ export class AuthController {
           email: emailNormalizado,
           username: usernameNormalizado,
           password: passwordHash,
-          nombres: nombres.trim(),
+          nombres: nombresTrim,
           rol: rolAsignado,
           estado: EstadoUsuario.PENDIENTE,
         },

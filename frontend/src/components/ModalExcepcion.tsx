@@ -36,6 +36,7 @@ interface ModalExcepcionProps {
   trabajadorNombre: string;
   fecha: string;
   estadoActual: string;
+  readOnly?: boolean;
 }
 
 export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
@@ -46,6 +47,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
   trabajadorNombre,
   fecha,
   estadoActual,
+  readOnly = false,
 }) => {
   const { token, isAuthenticated } = useAuth();
   const [tipo, setTipo] = useState<'VENTA_DESCANSO' | 'PERMISO'>(
@@ -75,12 +77,19 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
     setMensajeExito(null);
     setLoadingBloque(true);
     setMotivo('');
+    setDiasBloque([]);
+    setEsDescansoBase(false);
+    setFechasSeleccionadas([]);
 
     fetch(`/api/programacion/bloque-descanso?trabajadorId=${trabajadorId}&fecha=${fecha}`)
-      .then((res) => res.json())
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data) => {
         if (data.success && data.esDescansoBase) {
           setEsDescansoBase(true);
+          setTipo('VENTA_DESCANSO');
           setDiasBloque(data.dias || []);
 
           // Si el día clickeado ya tiene motivo, cargarlo
@@ -93,7 +102,6 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
           if (diaInicial && diaInicial.disponibleParaVenta) {
             setFechasSeleccionadas([fecha]);
           } else {
-            // Si ya estaba vendido o no disponible, buscar el primer disponible
             const primerDisp = (data.dias || []).find((d: DiaBloqueItem) => d.disponibleParaVenta);
             setFechasSeleccionadas(primerDisp ? [primerDisp.fecha] : []);
           }
@@ -109,14 +117,23 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
           }
         }
       })
-      .catch((err) => {
-        console.error(err);
+      .catch(() => {
+        setError('No se pudo obtener el detalle del bloque. Verifica tu conexión.');
         setFechasSeleccionadas([fecha]);
       })
       .finally(() => {
         setLoadingBloque(false);
       });
   }, [isOpen, trabajadorId, fecha, estadoActual]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loadingSubmit) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, loadingSubmit, onClose]);
 
   if (!isOpen) return null;
 
@@ -185,14 +202,18 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
 
       const resData = await response.json();
       if (!response.ok) {
+        if (response.status === 401) {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        }
         throw new Error(resData.error || 'Error al anular la excepción');
       }
 
       setMensajeExito('Excepción anulada exitosamente. Actualizando vista...');
       onSuccess();
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
       setTimeout(() => {
         onClose();
-      }, 900);
+      }, 800);
     } catch (err: any) {
       setError(err.message || 'Error al procesar la anulación');
     } finally {
@@ -224,14 +245,18 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
 
       const resData = await response.json();
       if (!response.ok) {
+        if (response.status === 401) {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        }
         throw new Error(resData.error || 'Error al actualizar el motivo');
       }
 
       setMensajeExito('Motivo actualizado correctamente.');
       onSuccess();
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
       setTimeout(() => {
         onClose();
-      }, 900);
+      }, 800);
     } catch (err: any) {
       setError(err.message || 'Error al actualizar el motivo');
     } finally {
@@ -288,6 +313,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
       }
 
       onSuccess();
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
       onClose();
     } catch (err: any) {
       setError(err.message || 'Error inesperado');
@@ -301,8 +327,16 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
   const fechasVendidasBloque = diasBloque.filter((d) => d.estado === 'VD').map((d) => d.fecha);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-100 transform transition-all">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-sm p-3 sm:p-4 animate-in fade-in duration-200"
+      onClick={() => !loadingSubmit && onClose()}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border border-slate-100 transform transition-all"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-amber-950 p-5 text-white flex items-center justify-between">
           <div className="flex items-center space-x-3">
@@ -331,10 +365,10 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
         {/* Modal Form */}
         <form onSubmit={yaTieneExcepcion ? handleActualizarMotivo : handleSubmit} className="p-5 space-y-4">
           {/* Card Info Colaborador */}
-          <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
-            <div className="flex items-center space-x-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+            <div className="flex items-center space-x-2 min-w-0">
               <User className="w-4 h-4 text-slate-400 shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <span className="block text-[10px] uppercase font-bold text-slate-400">Colaborador</span>
                 <span className="font-semibold text-slate-800 truncate block">{trabajadorNombre}</span>
               </div>
@@ -376,20 +410,22 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => handleAnularExcepciones([fecha])}
-                disabled={loadingSubmit}
-                className="inline-flex items-center justify-center space-x-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm transition shrink-0 disabled:opacity-50"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Anular Este Día</span>
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => handleAnularExcepciones([fecha])}
+                  disabled={loadingSubmit}
+                  className="inline-flex items-center justify-center space-x-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm transition shrink-0 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Anular Este Día</span>
+                </button>
+              )}
             </div>
           )}
 
-          {/* Tipo de Operación (Solo cuando se va a registrar algo nuevo) */}
-          {!yaTieneExcepcion && (
+          {/* Tipo de Operación (Solo cuando se va a registrar algo nuevo y es editable) */}
+          {!yaTieneExcepcion && !readOnly && (
             <div>
               <label className="flex items-center space-x-1.5 text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
                 <Tag className="w-3.5 h-3.5 text-amber-500" />
@@ -403,7 +439,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                   className={`flex flex-col p-2.5 rounded-xl border text-left transition-all ${
                     tipo === 'VENTA_DESCANSO'
                       ? 'border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-500/20 shadow-sm'
-                      : 'border-slate-200 hover:border-slate-300 bg-white disabled:opacity-40'
+                      : 'border-slate-200 hover:border-slate-300 bg-white disabled:opacity-40 disabled:cursor-not-allowed'
                   }`}
                 >
                   <div className="flex items-center space-x-1.5">
@@ -417,11 +453,12 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
 
                 <button
                   type="button"
+                  disabled={esDescansoBase}
                   onClick={() => setTipo('PERMISO')}
                   className={`flex flex-col p-2.5 rounded-xl border text-left transition-all ${
                     tipo === 'PERMISO'
                       ? 'border-rose-500 bg-rose-50/80 ring-2 ring-rose-500/20 shadow-sm'
-                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                      : 'border-slate-200 hover:border-slate-300 bg-white disabled:opacity-40 disabled:cursor-not-allowed'
                   }`}
                 >
                   <div className="flex items-center space-x-1.5">
@@ -429,7 +466,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                     <span className="text-xs font-bold text-rose-900">Permiso / Adelanto (P)</span>
                   </div>
                   <span className="text-[10px] text-slate-500 mt-0.5">
-                    Falta o adelanto en su ciclo de labor
+                    Solo aplicable en días laborables de su guardia
                   </span>
                 </button>
               </div>
@@ -457,7 +494,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                 </div>
 
                 <div className="flex items-center space-x-1.5 text-xs">
-                  {diasVendidosPreviamente > 0 && (
+                  {!readOnly && diasVendidosPreviamente > 0 && (
                     <button
                       type="button"
                       onClick={() => handleAnularExcepciones(fechasVendidasBloque)}
@@ -469,7 +506,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                       Anular Todas ({diasVendidosPreviamente})
                     </button>
                   )}
-                  {!yaTieneExcepcion && (
+                  {!yaTieneExcepcion && !readOnly && (
                     <>
                       <button
                         type="button"
@@ -501,7 +538,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                     <button
                       key={item.fecha}
                       type="button"
-                      disabled={esVendido || esPermiso}
+                      disabled={readOnly || yaTieneExcepcion || esVendido || esPermiso}
                       onClick={() => toggleDiaSeleccionado(item.fecha)}
                       className={`p-2 rounded-xl border text-center transition-all flex flex-col items-center justify-center relative ${
                         esVendido
@@ -566,10 +603,11 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
             </label>
             <textarea
               rows={2}
+              readOnly={readOnly}
               value={motivo}
               onChange={(e) => setMotivo(e.target.value)}
-              placeholder="Ej. Venta voluntaria de días para cobertura de taller en mina"
-              className="w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20 transition resize-none"
+              placeholder={readOnly ? 'Sin motivo registrado' : 'Ej. Venta voluntaria de días para cobertura de taller en mina'}
+              className="w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20 transition resize-none read-only:bg-slate-50"
             />
           </div>
 
@@ -596,7 +634,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
           {/* Footer Actions */}
           <div className="flex items-center justify-between pt-2 border-t border-slate-100">
             <div>
-              {yaTieneExcepcion && (
+              {yaTieneExcepcion && !readOnly && (
                 <button
                   type="button"
                   onClick={() => handleAnularExcepciones([fecha])}
@@ -619,7 +657,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                 Cerrar
               </button>
 
-              {yaTieneExcepcion ? (
+              {!readOnly && (yaTieneExcepcion ? (
                 <button
                   type="submit"
                   disabled={loadingSubmit || !isAuthenticated}
@@ -643,7 +681,7 @@ export const ModalExcepcion: React.FC<ModalExcepcionProps> = ({
                     </>
                   )}
                 </button>
-              )}
+              ))}
             </div>
           </div>
         </form>

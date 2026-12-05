@@ -67,16 +67,22 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
   const fetchTrabajadores = async () => {
     if (!token) return;
     setLoading(true);
+    setMensajeError(null);
     try {
       const res = await fetch('/api/trabajadores?incluirInactivos=true', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (data.success) {
-        setTrabajadores(data.data);
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
       }
-    } catch (err) {
-      console.error(err);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Error al cargar lista de colaboradores.');
+      }
+      setTrabajadores(data.data);
+    } catch (err: any) {
+      setMensajeError(err.message || 'No se pudo cargar la lista de colaboradores.');
     } finally {
       setLoading(false);
     }
@@ -84,9 +90,21 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
 
   useEffect(() => {
     if (isOpen) {
+      setMensajeError(null);
+      setMensajeExito(null);
+      setSubmitting(false);
       fetchTrabajadores();
     }
   }, [isOpen, token]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, submitting, onClose]);
 
   const limpiarFormulario = () => {
     setModoEdicion(false);
@@ -97,12 +115,14 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
     setDiasTrabajo(30);
     setDiasDescanso(10);
     setRecalcularCronograma(false);
+    setSubmitting(false);
     setMensajeError(null);
   };
 
   const calcularPrimerDescansoPreview = () => {
-    if (!fechaInicioTrabajo) return null;
+    if (!fechaInicioTrabajo || diasTrabajo < 1 || diasDescanso < 1) return null;
     const base = new Date(`${fechaInicioTrabajo}T00:00:00.000Z`);
+    if (Number.isNaN(base.getTime())) return null;
     const finTrabajo = new Date(base.getTime() + (diasTrabajo - 1) * 24 * 60 * 60 * 1000);
     const inicioDescanso = new Date(base.getTime() + diasTrabajo * 24 * 60 * 60 * 1000);
     const finDescanso = new Date(inicioDescanso.getTime() + (diasDescanso - 1) * 24 * 60 * 60 * 1000);
@@ -121,6 +141,21 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
     if (!token) return;
     setMensajeError(null);
     setMensajeExito(null);
+
+    const nombreTrim = nombres.trim();
+    if (nombreTrim.length < 2) {
+      setMensajeError('Ingresa el nombre completo del colaborador.');
+      return;
+    }
+    if (!modoEdicion && !fechaInicioTrabajo) {
+      setMensajeError('Selecciona la fecha de inicio de labores para calcular los ciclos 30x10.');
+      return;
+    }
+    if (diasTrabajo < 1 || diasDescanso < 1) {
+      setMensajeError('Los días de trabajo y descanso deben ser mayores a 0.');
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -132,7 +167,7 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            nombres,
+            nombres: nombreTrim,
             area,
             fechaInicioTrabajo: fechaInicioTrabajo || null,
             diasTrabajo,
@@ -140,21 +175,25 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
             recalcularCronograma: recalcularCronograma && !!fechaInicioTrabajo,
           }),
         });
+        if (res.status === 401) {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+          return;
+        }
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
+        if (!res.ok) throw new Error(data.error || 'Error al actualizar colaborador.');
 
-        // Feedback positivo y cierre automático
         setMensajeExito(
           recalcularCronograma && fechaInicioTrabajo
-            ? `Colaborador ${nombres} actualizado y cronograma 30x10 recalculado correctamente.`
-            : `Colaborador ${nombres} actualizado correctamente.`
+            ? `Colaborador ${nombreTrim} actualizado y cronograma ${diasTrabajo}x${diasDescanso} recalculado.`
+            : `Colaborador ${nombreTrim} actualizado correctamente.`
         );
         onTrabajadoresActualizados();
+        window.dispatchEvent(new CustomEvent('notificaciones:updated'));
 
         setTimeout(() => {
           limpiarFormulario();
           onClose();
-        }, 1300);
+        }, 1200);
       } else {
         const res = await fetch('/api/trabajadores', {
           method: 'POST',
@@ -163,27 +202,32 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            nombres,
+            nombres: nombreTrim,
             area,
-            fechaInicioTrabajo: fechaInicioTrabajo || null,
+            fechaInicioTrabajo,
             diasTrabajo,
             diasDescanso,
           }),
         });
+        if (res.status === 401) {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+          return;
+        }
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
+        if (!res.ok) throw new Error(data.error || 'Error al registrar colaborador.');
 
-        // Feedback positivo y cierre automático suave para que el usuario vea su nueva fila en la grilla
-        setMensajeExito(`¡Colaborador ${nombres} registrado con éxito! Turnos 30x10 calculados.`);
+        setMensajeExito(`¡Colaborador ${nombreTrim} registrado con éxito! Turnos ${diasTrabajo}x${diasDescanso} calculados.`);
         onTrabajadoresActualizados();
+        window.dispatchEvent(new CustomEvent('notificaciones:updated'));
 
         setTimeout(() => {
           limpiarFormulario();
           onClose();
-        }, 1300);
+        }, 1200);
       }
     } catch (err: any) {
       setMensajeError(err.message || 'Error al guardar los datos.');
+    } finally {
       setSubmitting(false);
     }
   };
@@ -191,6 +235,7 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
   const handleToggleBaja = async (id: number, estadoActual: boolean) => {
     if (!token) return;
     setActionLoading(id);
+    setMensajeError(null);
     try {
       const res = await fetch(`/api/trabajadores/${id}/baja`, {
         method: 'PUT',
@@ -200,15 +245,21 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
         },
         body: JSON.stringify({ activo: !estadoActual }),
       });
-      const data = await res.json();
-      if (data.success) {
-        setTrabajadores((prev) =>
-          prev.map((t) => (t.id === id ? { ...t, activo: !estadoActual } : t))
-        );
-        onTrabajadoresActualizados();
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
       }
-    } catch (err) {
-      console.error(err);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'No se pudo cambiar el estado del colaborador.');
+      }
+      setTrabajadores((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, activo: !estadoActual } : t))
+      );
+      onTrabajadoresActualizados();
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
+    } catch (err: any) {
+      setMensajeError(err.message || 'Error al actualizar el estado.');
     } finally {
       setActionLoading(null);
     }
@@ -221,10 +272,13 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
     setArea(t.area);
     setRecalcularCronograma(false);
 
-    // Si tiene descansos programados, estimar la fecha en que inició a laborar (30 días antes del 1er descanso)
+    let diasDescCalculados = 10;
     if (t.descansosProgramados && t.descansosProgramados.length > 0) {
       try {
         const primerDescanso = new Date(t.descansosProgramados[0].fechaInicio);
+        const finDescanso = new Date(t.descansosProgramados[0].fechaFin);
+        const diff = Math.round((finDescanso.getTime() - primerDescanso.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+        if (diff >= 1 && diff <= 30) diasDescCalculados = diff;
         const inicioEstimado = new Date(primerDescanso.getTime() - 30 * 24 * 60 * 60 * 1000);
         setFechaInicioTrabajo(inicioEstimado.toISOString().split('T')[0]);
       } catch {
@@ -235,8 +289,9 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
     }
 
     setDiasTrabajo(30);
-    setDiasDescanso(10);
+    setDiasDescanso(diasDescCalculados);
     setMensajeExito(null);
+    setMensajeError(null);
   };
 
   const handleProyectar2027 = async () => {
@@ -258,10 +313,15 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
         },
         body: JSON.stringify({ anioDestino: 2027 }),
       });
+      if (res.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        return;
+      }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      if (!res.ok) throw new Error(data.error || 'Error al proyectar.');
       setMensajeExito(data.message);
       onTrabajadoresActualizados();
+      window.dispatchEvent(new CustomEvent('notificaciones:updated'));
 
       setTimeout(() => {
         onClose();
@@ -428,7 +488,8 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
                       max={60}
                       value={diasTrabajo}
                       onChange={(e) => {
-                        setDiasTrabajo(Number(e.target.value));
+                        const v = Math.max(1, parseInt(e.target.value, 10) || 1);
+                        setDiasTrabajo(v);
                         if (modoEdicion) setRecalcularCronograma(true);
                       }}
                       className="w-full rounded-lg border border-slate-200 p-1.5 text-xs text-center font-bold text-slate-800"
@@ -443,7 +504,8 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
                       max={30}
                       value={diasDescanso}
                       onChange={(e) => {
-                        setDiasDescanso(Number(e.target.value));
+                        const v = Math.max(1, parseInt(e.target.value, 10) || 1);
+                        setDiasDescanso(v);
                         if (modoEdicion) setRecalcularCronograma(true);
                       }}
                       className="w-full rounded-lg border border-slate-200 p-1.5 text-xs text-center font-bold text-purple-700"
@@ -475,12 +537,13 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
           <div className="overflow-hidden rounded-xl border border-slate-200 shadow-sm">
             <div className="p-3 bg-slate-100/70 border-b border-slate-200 flex items-center justify-between">
               <span className="text-xs font-bold text-slate-700">Listado de Colaboradores Registrados ({trabajadores.length})</span>
-              <button onClick={fetchTrabajadores} className="text-slate-500 hover:text-slate-800 p-1">
+              <button type="button" onClick={fetchTrabajadores} className="text-slate-500 hover:text-slate-800 p-1">
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
             </div>
 
-            <table className="w-full text-left border-collapse text-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[600px] text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider">
                   <th className="p-3">Nombre</th>
@@ -552,6 +615,7 @@ export const GestionTrabajadoresModal: React.FC<GestionTrabajadoresModalProps> =
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       </div>
