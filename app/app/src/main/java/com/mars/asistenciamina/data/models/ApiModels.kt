@@ -152,3 +152,20 @@ data class LoginResponse(
     val message: String? = null,
     val error: String? = null
 )
+
+@Serializable
+data class BloqueDiaDto(
+    val fecha: String = "",
+    val diaNumero: Int = 0,
+    val diaSemana: String = "",
+    val estado: String = "DL",
+    val disponibleParaVenta: Boolean = true,
+    val motivo: String? = null
+)
+
+@Serializable
+data class BloqueDescansoResponse(
+    val success: Boolean = true,
+    val esDescansoBase: Boolean = false,
+    val dias: List<BloqueDiaDto> = emptyList()
+)

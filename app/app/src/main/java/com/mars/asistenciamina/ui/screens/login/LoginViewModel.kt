@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import retrofit2.HttpException
+import java.io.IOException
 
 data class LoginUiState(
     val identificador: String = "",
@@ -32,6 +34,10 @@ class LoginViewModel : ViewModel() {
         _uiState.update { it.copy(password = nuevo, errorMessage = null) }
     }
 
+    fun consumeSuccess() {
+        _uiState.update { it.copy(isSuccess = false) }
+    }
+
     fun login() {
         val ident = _uiState.value.identificador.trim()
         val pass = _uiState.value.password.trim()
@@ -46,9 +52,9 @@ class LoginViewModel : ViewModel() {
             try {
                 val res = ApiClient.apiService.login(LoginRequest(identificador = ident, password = pass))
                 if (res.success && res.data != null) {
-                    // Guardar sesión persistente
+                    // Guardar sesión persistente (permanecerá activa incluso sin conexión a internet)
                     SessionManager.saveSession(res.data.token, res.data.usuario)
-                    _uiState.update { it.copy(isLoading = false, isSuccess = true) }
+                    _uiState.update { LoginUiState() }
                 } else {
                     _uiState.update {
                         it.copy(
@@ -57,14 +63,32 @@ class LoginViewModel : ViewModel() {
                         )
                     }
                 }
-            } catch (e: Exception) {
-                val mensaje = e.localizedMessage ?: "Error de conexión con el servidor de Mina."
+            } catch (e: HttpException) {
+                val serverError = try {
+                    val body = e.response()?.errorBody()?.string()
+                    Regex(""""error"\s*:\s*"([^"]+)"""").find(body ?: "")?.groupValues?.getOrNull(1)
+                } catch (_: Exception) {
+                    null
+                }
+                val msg = when (e.code()) {
+                    401 -> serverError ?: "Usuario o contraseña incorrectos."
+                    403 -> serverError ?: "Tu cuenta está pendiente de aprobación o desactivada."
+                    400 -> serverError ?: "Completa usuario y contraseña."
+                    else -> serverError ?: "Error del servidor (HTTP ${e.code()})."
+                }
+                _uiState.update { it.copy(isLoading = false, errorMessage = msg) }
+            } catch (_: IOException) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = if (mensaje.contains("401")) "Usuario o contraseña incorrectos."
-                        else if (mensaje.contains("403")) "Tu cuenta está pendiente de aprobación por el Administrador."
-                        else "No se pudo conectar con https://asistenciamina.duckdns.org"
+                        errorMessage = "Sin conexión a internet. Necesitas red la primera vez para iniciar sesión."
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "No se pudo conectar con https://asistenciamina.duckdns.org"
                     )
                 }
             }

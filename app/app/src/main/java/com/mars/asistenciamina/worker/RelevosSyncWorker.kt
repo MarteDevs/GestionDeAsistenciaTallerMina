@@ -6,12 +6,10 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.mars.asistenciamina.data.local.SessionManager
 import com.mars.asistenciamina.data.local.db.AsistenciaRepository
+import com.mars.asistenciamina.data.local.db.SyncResult
 import com.mars.asistenciamina.util.NotificationHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class RelevosSyncWorker(
     appContext: Context,
@@ -24,39 +22,29 @@ class RelevosSyncWorker(
         AsistenciaRepository.init(context)
 
         // Si el usuario no ha iniciado sesión, no hay token para consultar
-        val token = SessionManager.getToken()
-        if (token.isNullOrBlank()) {
+        if (!SessionManager.isLoggedIn()) {
             Log.d(TAG, "RelevosSyncWorker: Usuario no autenticado, omitiendo verificación de relevos.")
             return@withContext Result.success()
         }
 
-        try {
-            Log.d(TAG, "RelevosSyncWorker: Sincronizando relevos y colaboradores con Room SQLite...")
-            val hoyIso = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-            val turnosSynced = AsistenciaRepository.syncTurnosFromApi(fechaReferencia = hoyIso, diasVentana = 7)
-            val eventos = turnosSynced.response.eventos
-
-            // Actualizar también colaboradores y descansos en Room SQLite
-            try {
-                AsistenciaRepository.syncTrabajadoresFromApi()
-            } catch (_: Exception) {
-                // No fallar todo el worker si falla la descarga secundaria
-            }
-
-            if (eventos.isNotEmpty()) {
-                NotificationHelper.notifyUpcomingShifts(context, eventos)
-                Log.d(TAG, "RelevosSyncWorker: Se procesaron ${eventos.size} alertas y se guardaron en Room.")
-            } else {
-                Log.d(TAG, "RelevosSyncWorker: Sin novedades de relevo para los próximos días.")
-            }
-
-            Result.success()
-        } catch (e: Exception) {
-            Log.e(TAG, "RelevosSyncWorker: Error en sincronización en segundo plano: ${e.message}")
-            if (runAttemptCount < 3) {
-                Result.retry()
-            } else {
+        return@withContext when (val syncResult = AsistenciaRepository.syncAll(diasVentana = 7)) {
+            SyncResult.Success -> {
+                val localTurnos = AsistenciaRepository.getTurnosLocal()
+                val eventos = localTurnos?.eventos.orEmpty()
+                val descartadas = localTurnos?.descartadas?.toSet().orEmpty()
+                if (eventos.isNotEmpty()) {
+                    NotificationHelper.notifyUpcomingShifts(context, eventos, descartadas)
+                    Log.d(TAG, "RelevosSyncWorker: ${eventos.size} eventos sincronizados con Room SQLite.")
+                }
                 Result.success()
+            }
+            SyncResult.Unauthorized -> {
+                Log.w(TAG, "RelevosSyncWorker: Sesión expirada/revocada (401), deteniendo reintentos.")
+                Result.success()
+            }
+            SyncResult.Offline, is SyncResult.Error -> {
+                Log.e(TAG, "RelevosSyncWorker: Falló sincronización en segundo plano ($syncResult).")
+                if (runAttemptCount < 3) Result.retry() else Result.success()
             }
         }
     }

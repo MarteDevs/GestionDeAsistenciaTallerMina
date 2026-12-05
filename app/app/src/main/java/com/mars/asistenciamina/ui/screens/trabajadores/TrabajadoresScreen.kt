@@ -28,8 +28,11 @@ import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -58,6 +61,7 @@ import androidx.compose.foundation.layout.RowScope
 import com.mars.asistenciamina.data.models.TrabajadorDto
 import com.mars.asistenciamina.ui.components.SkeletonItem
 import com.mars.asistenciamina.ui.screens.home.formatearFechaPizarra
+import com.mars.asistenciamina.ui.screens.home.formatearTimestampSync
 import com.mars.asistenciamina.ui.screens.home.obtenerFilaWhiteboard
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.filled.Bedtime
@@ -178,11 +182,26 @@ fun TrabajadoresScreen(
                 }
 
                 is TrabajadoresUiState.Error -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text(text = uiState.message, color = Slate400, fontSize = 12.sp)
+                        Text(
+                            text = uiState.message,
+                            color = Slate400,
+                            fontSize = 12.5.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = { viewModel.cargarColaboradores() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Amber500)
+                        ) {
+                            Text(text = "Reintentar", color = Slate950, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -197,6 +216,9 @@ fun TrabajadoresScreen(
                     ) {
                         if (uiState.isOffline) {
                             item {
+                                val textoFechaSync = remember(uiState.offlineTimestamp) {
+                                    formatearTimestampSync(uiState.offlineTimestamp)
+                                }
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -226,19 +248,41 @@ fun TrabajadoresScreen(
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column {
                                             Text(
-                                                text = "MODO SIN CONEXIÓN",
+                                                text = "MODO SIN CONEXIÓN (SQLITE LOCAL)",
                                                 color = Amber400,
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.Black,
                                                 letterSpacing = 0.5.sp
                                             )
                                             Text(
-                                                text = "Mostrando colaboradores guardados localmente.",
+                                                text = "Última sinc.: $textoFechaSync. Se actualizará solo al volver internet.",
                                                 color = Slate300,
                                                 fontSize = 11.sp
                                             )
                                         }
                                     }
+                                }
+                            }
+                        } else if (uiState.isSyncing) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        color = Emerald500,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Sincronizando colaboradores...",
+                                        color = Emerald500,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
                             }
                         }
@@ -372,11 +416,12 @@ fun CardTrabajadorItem(
     trabajador: TrabajadorDto,
     onClick: () -> Unit
 ) {
-    val estado = remember(trabajador.id, trabajador.descansos) {
+    val hoy = LocalDate.now()
+    val estado = remember(trabajador.id, trabajador.descansos, hoy) {
         obtenerEstadoOperativo(trabajador.descansos)
     }
-    val filaPizarra = remember(trabajador.id, trabajador.descansos) {
-        obtenerFilaWhiteboard(trabajador)
+    val filaPizarra = remember(trabajador.id, trabajador.descansos, hoy) {
+        obtenerFilaWhiteboard(trabajador, hoy)
     }
 
     Card(

@@ -1,6 +1,10 @@
 package com.mars.asistenciamina.data.api
 
 import com.mars.asistenciamina.data.local.SessionManager
+import com.mars.asistenciamina.data.local.db.AsistenciaRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -32,8 +36,11 @@ object ApiClient {
             builder.header("Authorization", "Bearer $token")
         }
         val response = chain.proceed(builder.build())
-        if (response.code == 401) {
+        if (response.code == 401 && !original.url.encodedPath.endsWith("auth/login")) {
             SessionManager.clearSession()
+            CoroutineScope(Dispatchers.IO).launch {
+                AsistenciaRepository.clearAllLocalData()
+            }
         }
         response
     }

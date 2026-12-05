@@ -11,9 +11,11 @@ import androidx.room.RoomDatabase
         DescansoEntity::class,
         EventoTurnoEntity::class,
         SyncMetadataEntity::class,
-        NotificacionDescartadaEntity::class
+        NotificacionDescartadaEntity::class,
+        PendingSyncActionEntity::class,
+        ExcepcionLocalEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

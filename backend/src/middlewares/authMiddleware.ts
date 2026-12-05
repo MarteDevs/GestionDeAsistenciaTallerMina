@@ -35,9 +35,18 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
 
   const token = authHeader.split(' ')[1];
 
+  let decoded: AuthUserPayload;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as AuthUserPayload;
+    decoded = jwt.verify(token, JWT_SECRET) as AuthUserPayload;
+  } catch {
+    res.status(401).json({
+      success: false,
+      error: 'Token inválido o expirado.',
+    });
+    return;
+  }
 
+  try {
     // Verificar en tiempo real el estado activo del usuario en la base de datos
     const usuarioVivo = await prisma.usuario.findUnique({
       where: { id: decoded.id },
@@ -62,9 +71,10 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
     };
     next();
   } catch (error) {
-    res.status(401).json({
+    console.error('[AUTH_MIDDLEWARE] Error consultando usuario en BD:', error);
+    res.status(503).json({
       success: false,
-      error: 'Token inválido o expirado.',
+      error: 'Servicio temporalmente no disponible al validar sesión.',
     });
   }
 };
@@ -92,5 +102,7 @@ export const requireSupervisorOrAdmin = (req: Request, res: Response, next: Next
 };
 
 export const signToken = (user: AuthUserPayload): string => {
-  return jwt.sign(user, JWT_SECRET, { expiresIn: '7d' });
+  // Vigencia amplia (90 días) para soportar guardias mineras 30x10 sin cierre inesperado offline
+  const expiresIn = (process.env.JWT_EXPIRES_IN || '90d') as jwt.SignOptions['expiresIn'];
+  return jwt.sign(user, JWT_SECRET, { expiresIn });
 };

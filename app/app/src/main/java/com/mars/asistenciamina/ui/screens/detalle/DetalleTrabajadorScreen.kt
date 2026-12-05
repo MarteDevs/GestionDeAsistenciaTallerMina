@@ -57,10 +57,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mars.asistenciamina.data.api.ApiClient
+import com.mars.asistenciamina.data.local.SessionManager
+import com.mars.asistenciamina.data.local.db.AsistenciaRepository
+import com.mars.asistenciamina.data.local.db.VentaResult
 import com.mars.asistenciamina.data.models.DescansoDto
 import com.mars.asistenciamina.data.models.ExcepcionRangoRequest
 import com.mars.asistenciamina.data.models.TrabajadorDto
+import com.mars.asistenciamina.data.network.NetworkMonitor
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import com.mars.asistenciamina.ui.theme.Amber400
 import com.mars.asistenciamina.ui.theme.Amber500
 import com.mars.asistenciamina.ui.theme.Cyan500
@@ -93,18 +99,25 @@ fun DetalleTrabajadorScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val usuarioActual = remember { SessionManager.getUser() }
+    val puedeEditarVentas = remember(usuarioActual) {
+        usuarioActual?.rol == "ADMIN" || usuarioActual?.rol == "SUPERVISOR"
+    }
+    val isConnected by NetworkMonitor.isConnected.collectAsState()
+    val excepcionesRoom by AsistenciaRepository.observeExcepcionesTrabajador(trabajador.id)
+        .collectAsState(initial = emptyList())
 
     // Preseleccionar inteligentemente el ciclo [EN CURSO] o el próximo descanso en lugar del primer ciclo de enero
-    val defaultDescanso = remember(trabajador.descansos) {
+    val hoyActual = LocalDate.now()
+    val defaultDescanso = remember(trabajador.descansos, hoyActual) {
         if (trabajador.descansos.isEmpty()) return@remember null
-        val hoy = LocalDate.now()
 
         // 1. ¿Hay algún descanso en curso hoy?
         val enCurso = trabajador.descansos.firstOrNull { d ->
             try {
                 val ini = LocalDate.parse(d.fechaInicio.take(10))
                 val fin = LocalDate.parse(d.fechaFin.take(10))
-                !hoy.isBefore(ini) && !hoy.isAfter(fin)
+                !hoyActual.isBefore(ini) && !hoyActual.isAfter(fin)
             } catch (e: Exception) {
                 false
             }
@@ -116,7 +129,7 @@ fun DetalleTrabajadorScreen(
             .mapNotNull { d ->
                 try {
                     val ini = LocalDate.parse(d.fechaInicio.take(10))
-                    if (ini.isAfter(hoy)) Pair(d, ini) else null
+                    if (ini.isAfter(hoyActual)) Pair(d, ini) else null
                 } catch (e: Exception) {
                     null
                 }
@@ -134,8 +147,28 @@ fun DetalleTrabajadorScreen(
         trabajador.descansos.firstOrNull { it.id == selectedDescansoId } ?: defaultDescanso
     }
     var selectedFechas by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var fechasYaVendidas by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val fechasYaVendidas = remember(excepcionesRoom) {
+        excepcionesRoom.filter { it.tipo == "VENTA_DESCANSO" }.map { it.fecha }.toSet()
+    }
+    val fechasPendientesSync = remember(excepcionesRoom) {
+        excepcionesRoom.filter { it.pendienteSync }.map { it.fecha }.toSet()
+    }
+    val fechasConPermiso = remember(excepcionesRoom) {
+        excepcionesRoom.filter { it.tipo == "PERMISO" }.map { it.fecha }.toSet()
+    }
     var guardando by rememberSaveable { mutableStateOf(false) }
+
+    // Sincronizar días vendidos/permisos desde servidor cuando cambia el bloque o regresa internet
+    LaunchedEffect(selectedDescanso?.id, isConnected) {
+        val d = selectedDescanso ?: return@LaunchedEffect
+        if (isConnected) {
+            AsistenciaRepository.refreshBloqueDescanso(
+                trabajadorId = trabajador.id,
+                fechaInicioBloque = d.fechaInicio.take(10),
+                fechaFinBloque = d.fechaFin.take(10)
+            )
+        }
+    }
 
     val diasDelBloque = remember(selectedDescanso?.id) {
         selectedDescanso?.let { d ->
@@ -191,7 +224,7 @@ fun DetalleTrabajadorScreen(
         },
         containerColor = Slate950,
         bottomBar = {
-            if (selectedFechas.isNotEmpty()) {
+            if (puedeEditarVentas && selectedFechas.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -200,14 +233,15 @@ fun DetalleTrabajadorScreen(
                 ) {
                     Button(
                         onClick = {
-                            if (selectedFechas.size > 5) {
+                            val totalCiclo = (fechasYaVendidas.filter { it in diasDelBloque } + selectedFechas).distinct().size
+                            if (selectedFechas.size > 5 || totalCiclo > 5) {
                                 scope.launch { snackbarHostState.showSnackbar("Régimen 30x10: Máximo 5 días de venta por ciclo.") }
                                 return@Button
                             }
                             scope.launch {
                                 guardando = true
                                 try {
-                                    val res = ApiClient.apiService.registrarExcepcionRango(
+                                    val result = AsistenciaRepository.registrarVentaDescanso(
                                         ExcepcionRangoRequest(
                                             trabajadorId = trabajador.id,
                                             fechas = selectedFechas.toList(),
@@ -215,11 +249,19 @@ fun DetalleTrabajadorScreen(
                                             motivo = "Venta registrada desde App Android Móvil"
                                         )
                                     )
-                                    snackbarHostState.showSnackbar(res.message.ifBlank { "¡${selectedFechas.size} días guardados como Venta (VD)!" })
-                                    fechasYaVendidas = (fechasYaVendidas + selectedFechas).distinct()
-                                    selectedFechas = emptyList()
-                                } catch (e: Exception) {
-                                    snackbarHostState.showSnackbar("Error: ${e.localizedMessage}")
+                                    when (result) {
+                                        is VentaResult.SyncedOnline -> {
+                                            selectedFechas = emptyList()
+                                            snackbarHostState.showSnackbar(result.message)
+                                        }
+                                        is VentaResult.QueuedOffline -> {
+                                            selectedFechas = emptyList()
+                                            snackbarHostState.showSnackbar(result.message)
+                                        }
+                                        is VentaResult.Failed -> {
+                                            snackbarHostState.showSnackbar(result.message)
+                                        }
+                                    }
                                 } finally {
                                     guardando = false
                                 }
@@ -260,6 +302,40 @@ fun DetalleTrabajadorScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (!isConnected) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Amber500.copy(alpha = 0.12f)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Amber500.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudOff,
+                                contentDescription = null,
+                                tint = Amber400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (puedeEditarVentas) {
+                                    "Sin conexión: consultando datos en SQLite. Cualquier venta se encolará y subirá automáticamente al volver red."
+                                } else {
+                                    "Sin conexión: mostrando programación guardada localmente en SQLite."
+                                },
+                                fontSize = 11.5.sp,
+                                color = Slate300,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             // Card informativa de Ciclo
             item {
                 Card(
@@ -275,7 +351,11 @@ fun DetalleTrabajadorScreen(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Selecciona un bloque de descanso programado abajo para ver y marcar los días disponibles a vender (VD) o adelantar en mina.",
+                            text = if (puedeEditarVentas) {
+                                "Selecciona un bloque de descanso programado abajo para ver y marcar los días disponibles a vender (VD) o adelantar en mina."
+                            } else {
+                                "Vista de solo lectura (${usuarioActual?.rol ?: "Consulta"}). Selecciona un bloque abajo para revisar sus días de descanso."
+                            },
                             fontSize = 12.5.sp,
                             color = Slate300,
                             lineHeight = 18.sp
@@ -297,10 +377,10 @@ fun DetalleTrabajadorScreen(
 
             itemsIndexed(trabajador.descansos) { index, descanso ->
                 val esSeleccionado = selectedDescanso?.id == descanso.id
-                val hoy = remember { LocalDate.now() }
+                val hoy = LocalDate.now()
                 val numeroCiclo = index + 1
 
-                val (esActivoHoy, esProximo, rangoTexto) = remember(descanso.id) {
+                val (esActivoHoy, esProximo, rangoTexto) = remember(descanso.id, hoy) {
                     try {
                         val ini = LocalDate.parse(descanso.fechaInicio.take(10))
                         val fin = LocalDate.parse(descanso.fechaFin.take(10))
@@ -461,15 +541,20 @@ fun DetalleTrabajadorScreen(
 
                 items(diasDelBloque) { diaIso ->
                     val isChecked = selectedFechas.contains(diaIso)
+                    val yaVendida = diaIso in fechasYaVendidas
+                    val conPermiso = diaIso in fechasConPermiso
+                    val pendienteSync = diaIso in fechasPendientesSync
+                    val bloqueado = !puedeEditarVentas || yaVendida || conPermiso
 
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = !bloqueado) {
                                 if (isChecked) {
                                     selectedFechas = selectedFechas - diaIso
                                 } else {
-                                    if (selectedFechas.size >= 5) {
+                                    val vendidosBloque = fechasYaVendidas.count { it in diasDelBloque }
+                                    if (selectedFechas.size + vendidosBloque >= 5) {
                                         scope.launch { snackbarHostState.showSnackbar("Régimen 30x10: Solo se permite vender hasta 5 días por ciclo.") }
                                     } else {
                                         selectedFechas = selectedFechas + diaIso
@@ -486,7 +571,6 @@ fun DetalleTrabajadorScreen(
                             androidx.compose.foundation.BorderStroke(1.dp, Slate800)
                         }
                     ) {
-                        val yaVendida = diaIso in fechasYaVendidas
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -498,27 +582,30 @@ fun DetalleTrabajadorScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Checkbox(
-                                    checked = isChecked,
-                                    enabled = !yaVendida,
-                                    onCheckedChange = { check ->
-                                        if (yaVendida) return@Checkbox
-                                        if (check) {
-                                            if (selectedFechas.size >= 5) {
-                                                scope.launch { snackbarHostState.showSnackbar("Régimen 30x10: Solo se permite vender hasta 5 días por ciclo.") }
+                                if (puedeEditarVentas) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        enabled = !yaVendida && !conPermiso,
+                                        onCheckedChange = { check ->
+                                            if (yaVendida || conPermiso) return@Checkbox
+                                            if (check) {
+                                                val vendidosBloque = fechasYaVendidas.count { it in diasDelBloque }
+                                                if (selectedFechas.size + vendidosBloque >= 5) {
+                                                    scope.launch { snackbarHostState.showSnackbar("Régimen 30x10: Solo se permite vender hasta 5 días por ciclo.") }
+                                                } else {
+                                                    selectedFechas = selectedFechas + diaIso
+                                                }
                                             } else {
-                                                selectedFechas = selectedFechas + diaIso
+                                                selectedFechas = selectedFechas - diaIso
                                             }
-                                        } else {
-                                            selectedFechas = selectedFechas - diaIso
-                                        }
-                                    },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = Amber500,
-                                        checkmarkColor = Slate950,
-                                        uncheckedColor = Slate700
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = Amber500,
+                                            checkmarkColor = Slate950,
+                                            uncheckedColor = Slate700
+                                        )
                                     )
-                                )
+                                }
 
                                 val diaFormateado = remember(diaIso) {
                                     try {
@@ -553,24 +640,42 @@ fun DetalleTrabajadorScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
-                                        if (isChecked) Amber500.copy(alpha = 0.2f)
-                                        else if (yaVendida) Emerald500.copy(alpha = 0.2f)
-                                        else Slate800
+                                        when {
+                                            isChecked -> Amber500.copy(alpha = 0.2f)
+                                            pendienteSync -> Amber500.copy(alpha = 0.2f)
+                                            yaVendida -> Emerald500.copy(alpha = 0.2f)
+                                            conPermiso -> Rose500.copy(alpha = 0.2f)
+                                            else -> Slate800
+                                        }
                                     )
                                     .border(
                                         1.dp,
-                                        if (isChecked) Amber500.copy(alpha = 0.5f)
-                                        else if (yaVendida) Emerald500.copy(alpha = 0.6f)
-                                        else Color.Transparent,
+                                        when {
+                                            isChecked || pendienteSync -> Amber500.copy(alpha = 0.55f)
+                                            yaVendida -> Emerald500.copy(alpha = 0.6f)
+                                            conPermiso -> Rose500.copy(alpha = 0.6f)
+                                            else -> Color.Transparent
+                                        },
                                         RoundedCornerShape(8.dp)
                                     )
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
                                 Text(
-                                    text = if (isChecked) "SELECCIONADO" else if (yaVendida) "VENDIDO (VD)" else "DISPONIBLE",
+                                    text = when {
+                                        isChecked -> "SELECCIONADO"
+                                        pendienteSync -> "EN COLA OFFLINE"
+                                        yaVendida -> "VENDIDO (VD)"
+                                        conPermiso -> "PERMISO (P)"
+                                        else -> "DISPONIBLE"
+                                    },
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isChecked) Amber400 else if (yaVendida) Emerald500 else Slate300
+                                    color = when {
+                                        isChecked || pendienteSync -> Amber400
+                                        yaVendida -> Emerald500
+                                        conPermiso -> Rose500
+                                        else -> Slate300
+                                    }
                                 )
                             }
                         }

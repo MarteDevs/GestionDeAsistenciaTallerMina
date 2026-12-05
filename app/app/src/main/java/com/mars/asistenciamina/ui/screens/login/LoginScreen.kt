@@ -81,6 +81,7 @@ fun LoginScreen(
 
     LaunchedEffect(state.isSuccess) {
         if (state.isSuccess) {
+            viewModel.consumeSuccess()
             onLoginSuccess()
         }
     }

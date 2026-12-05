@@ -81,6 +81,30 @@ data class NotificacionDescartadaEntity(
     val descartadaAt: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "pending_sync_actions",
+    indices = [Index(value = ["tipo"])]
+)
+data class PendingSyncActionEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0,
+    val tipo: String, // "DESCARTAR_NOTIF" | "RESTAURAR_NOTIF" | "VENTA_DESCANSO"
+    val payloadJson: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "excepciones_locales",
+    indices = [Index(value = ["trabajadorId"])]
+)
+data class ExcepcionLocalEntity(
+    @PrimaryKey val key: String, // "${trabajadorId}_${fecha}"
+    val trabajadorId: Int,
+    val fecha: String,
+    val tipo: String, // "VENTA_DESCANSO" | "PERMISO"
+    val motivo: String? = null,
+    val pendienteSync: Boolean = false
+)
+
 // --- Mappers Entity <-> DTO ---
 
 fun TrabajadorDto.toEntity(): TrabajadorEntity = TrabajadorEntity(

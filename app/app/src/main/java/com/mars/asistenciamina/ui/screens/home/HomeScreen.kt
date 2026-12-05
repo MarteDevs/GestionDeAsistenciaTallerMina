@@ -101,14 +101,18 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.BorderStroke
 import com.mars.asistenciamina.data.local.SessionManager
 import com.mars.asistenciamina.util.NotificationHelper
+import java.text.SimpleDateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -125,19 +129,14 @@ fun HomeScreen(
     val descartadasIds = (state as? HomeUiState.Success)?.descartadas ?: SessionManager.getDescartadasIds()
     var ultimaAlertaSonadaTimestamp by remember { mutableStateOf(SessionManager.getUltimaAlertaSonadaTimestamp()) }
 
-    // Auto-recarga automática al iniciar o cuando entra en foco la pantalla
-    LaunchedEffect(Unit) {
-        viewModel.cargarTurnos(null)
-    }
-
-    // Si hay eventos cargados, notificar automáticamente en la barra de notificaciones una sola vez por sesión
+    // Si hay eventos cargados y no está sincronizando en este instante, notificar en barra una vez por sesión
     LaunchedEffect(state) {
-        if (state is HomeUiState.Success && !viewModel.yaNotificadoEstaSesion) {
-            val eventos = (state as HomeUiState.Success).eventos
-            if (eventos.isNotEmpty()) {
-                NotificationHelper.notifyUpcomingShifts(context, eventos)
-                viewModel.marcarNotificado()
+        val success = state as? HomeUiState.Success
+        if (success != null && !success.isSyncing && !viewModel.yaNotificadoEstaSesion) {
+            if (success.eventos.isNotEmpty()) {
+                NotificationHelper.notifyUpcomingShifts(context, success.eventos, success.descartadas)
             }
+            viewModel.marcarNotificado()
         }
     }
 
@@ -308,9 +307,10 @@ fun HomeScreen(
 
             is HomeUiState.Success -> {
                 // Una fila por colaborador activo, igual que la pizarra física: NOMBRE | INICIO | FIN | INGRESA
-                val filasPizarra = remember(uiState.trabajadores) {
+                val hoyActual = LocalDate.now()
+                val filasPizarra = remember(uiState.trabajadores, hoyActual) {
                     uiState.trabajadores
-                        .mapNotNull { obtenerFilaWhiteboard(it) }
+                        .mapNotNull { obtenerFilaWhiteboard(it, hoyActual) }
                         .sortedBy { it.nombres }
                 }
                 val descansoCount = filasPizarra.count { it.enDescanso }
@@ -331,9 +331,12 @@ fun HomeScreen(
                             .align(Alignment.TopCenter),
                         contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
-                    // Banner de Modo Sin Conexión
+                    // Banner de Auto-Sincronización / Modo Sin Conexión
                     if (uiState.isOffline) {
                         item {
+                            val textoFechaSync = remember(uiState.offlineTimestamp) {
+                                formatearTimestampSync(uiState.offlineTimestamp)
+                            }
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -343,7 +346,9 @@ fun HomeScreen(
                                 border = BorderStroke(1.dp, Amber500.copy(alpha = 0.35f))
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
@@ -361,22 +366,51 @@ fun HomeScreen(
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "MODO SIN CONEXIÓN ACTIVO",
+                                            text = "MODO SIN CONEXIÓN (SQLITE LOCAL)",
                                             color = Amber400,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Black,
                                             letterSpacing = 0.5.sp
                                         )
                                         Text(
-                                            text = "Mostrando datos guardados localmente. Puedes seguir consultando relevos y turnos.",
+                                            text = buildString {
+                                                append("Última sinc.: $textoFechaSync.")
+                                                if (uiState.pendingActionsCount > 0) {
+                                                    append(" (${uiState.pendingActionsCount} pendiente(s) por subir)")
+                                                } else {
+                                                    append(" Se actualizará solo al volver internet.")
+                                                }
+                                            },
                                             color = Slate300,
                                             fontSize = 11.sp,
                                             lineHeight = 15.sp
                                         )
                                     }
                                 }
+                            }
+                        }
+                    } else if (uiState.isSyncing) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    color = Emerald500,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Actualizando datos en segundo plano...",
+                                    color = Emerald500,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
@@ -522,9 +556,11 @@ fun HomeScreen(
                 )
             }
         ) {
+            val successState = state as? HomeUiState.Success
             ConfiguracionSheetContent(
                 usuario = usuarioActual,
-                isOffline = (state as? HomeUiState.Success)?.isOffline == true,
+                isOffline = successState?.isOffline == true,
+                offlineTimestamp = successState?.offlineTimestamp ?: 0L,
                 onLogout = {
                     showConfigModal = false
                     onLogout()
@@ -567,7 +603,7 @@ fun HomeScreen(
                     viewModel.restaurarNotificaciones()
                 },
                 onHacerSonarAlertas = {
-                    NotificationHelper.notifyUpcomingShifts(context, eventos)
+                    NotificationHelper.notifyUpcomingShifts(context, eventos, emptySet())
                     // Las alertas que acaban de sonar se restauran para que se mantengan visibles
                     viewModel.restaurarNotificaciones()
                     ultimaAlertaSonadaTimestamp = SessionManager.getUltimaAlertaSonadaTimestamp()
@@ -582,6 +618,7 @@ fun HomeScreen(
 fun ConfiguracionSheetContent(
     usuario: com.mars.asistenciamina.data.models.UsuarioDto?,
     isOffline: Boolean,
+    offlineTimestamp: Long = 0L,
     onLogout: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -729,7 +766,7 @@ fun ConfiguracionSheetContent(
                                 color = Color.White
                             )
                             Text(
-                                text = "asistenciamina.duckdns.org",
+                                text = "asistenciamina.duckdns.org • Sinc.: ${formatearTimestampSync(offlineTimestamp)}",
                                 fontSize = 11.5.sp,
                                 color = Slate400
                             )
@@ -1508,6 +1545,16 @@ private val MESES_CORTOS_PIZARRA = arrayOf(
 
 fun formatearFechaPizarra(fecha: LocalDate): String =
     "%02d-%s".format(fecha.dayOfMonth, MESES_CORTOS_PIZARRA[fecha.monthValue - 1])
+
+fun formatearTimestampSync(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Pendiente"
+    return try {
+        val sdf = SimpleDateFormat("dd MMM, HH:mm", Locale.forLanguageTag("es-PE"))
+        sdf.format(Date(timestampMs))
+    } catch (_: Exception) {
+        "Reciente"
+    }
+}
 
 /** Filtro de estado del tablero. TODOS no oculta nada; el resto muestra solo esa sección. */
 private enum class FiltroPizarra { TODOS, REGRESAN, DESCANSO, EN_MINA }

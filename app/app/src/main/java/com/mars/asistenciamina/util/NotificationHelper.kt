@@ -167,8 +167,13 @@ object NotificationHelper {
      * - 1 DÍA: Aviso de salida/retorno de mañana.
      * - 2 DÍAS: Aviso previo de cambio de guardia a 48 horas.
      */
-    fun notifyUpcomingShifts(context: Context, eventos: List<EventoNotificacionDto>) {
-        if (!hasNotificationPermission(context) || eventos.isEmpty()) return
+    fun notifyUpcomingShifts(
+        context: Context,
+        eventos: List<EventoNotificacionDto>,
+        descartadasIds: Set<String> = SessionManager.getDescartadasIds()
+    ) {
+        val eventosVisibles = eventos.filterNot { descartadasIds.contains(it.id) }
+        if (!hasNotificationPermission(context) || eventosVisibles.isEmpty()) return
 
         SessionManager.init(context)
         SessionManager.registrarAlertaSonada()
@@ -205,7 +210,7 @@ object NotificationHelper {
             { "$it baja a descanso hoy" }, { "$it bajan a descanso hoy" },
             "Culmina guardia de 30 días en mina e inicia descanso de 10 días.",
             CHANNEL_ID_URGENT, isUrgent = true,
-            eventos.filter { it.diasRestantes == 0 && it.tipo == "INICIO_DESCANSO" }
+            eventosVisibles.filter { it.diasRestantes == 0 && it.tipo == "INICIO_DESCANSO" }
         )
 
         // El descanso ya terminó: el colaborador está hoy en mina trabajando (tipo propio del backend,
@@ -215,7 +220,7 @@ object NotificationHelper {
             { "$it ya está en mina trabajando" }, { "$it ya están en mina trabajando" },
             "Terminó su descanso e ingresó hoy a laborar en Taller Mina.",
             CHANNEL_ID_URGENT, isUrgent = true,
-            eventos.filter { it.tipo == "RETORNO_HOY" }
+            eventosVisibles.filter { it.tipo == "RETORNO_HOY" }
         )
 
         // 2. EVENTOS DE MAÑANA (Falta 1 Día)
@@ -224,7 +229,7 @@ object NotificationHelper {
             { "$it baja a descanso mañana" }, { "$it bajan a descanso mañana" },
             "Culmina guardia de 30 días mañana e inicia descanso de 10 días.",
             CHANNEL_ID_REGULAR, isUrgent = false,
-            eventos.filter { it.diasRestantes == 1 && it.tipo == "INICIO_DESCANSO" }
+            eventosVisibles.filter { it.diasRestantes == 1 && it.tipo == "INICIO_DESCANSO" }
         )
 
         // "EN_DESCANSO" con diasRestantes = días que faltan para el día de FIN (pizarra). El día de
@@ -234,7 +239,7 @@ object NotificationHelper {
             { "$it termina su descanso hoy" }, { "$it terminan su descanso hoy" },
             "Último día de descanso. Mañana ingresa a trabajar a Taller Mina.",
             CHANNEL_ID_REGULAR, isUrgent = false,
-            eventos.filter { it.diasRestantes == 0 && it.tipo == "EN_DESCANSO" }
+            eventosVisibles.filter { it.diasRestantes == 0 && it.tipo == "EN_DESCANSO" }
         )
 
         // 3. EVENTOS DE 2 DÍAS (Faltan 2 Días)
@@ -243,7 +248,7 @@ object NotificationHelper {
             { "Faltan 2 días para el descanso de $it" }, { "Faltan 2 días para el descanso de $it colaboradores" },
             "Finaliza guardia en 48 horas e inicia descanso de 10 días.",
             CHANNEL_ID_REGULAR, isUrgent = false,
-            eventos.filter { it.diasRestantes == 2 && it.tipo == "INICIO_DESCANSO" }
+            eventosVisibles.filter { it.diasRestantes == 2 && it.tipo == "INICIO_DESCANSO" }
         )
 
         enviarAlerta(
@@ -251,7 +256,7 @@ object NotificationHelper {
             { "Faltan 2 días para que regrese $it" }, { "Faltan 2 días para que regresen $it colaboradores" },
             "Termina su descanso mañana; al día siguiente ingresa a trabajar.",
             CHANNEL_ID_REGULAR, isUrgent = false,
-            eventos.filter { it.diasRestantes == 1 && it.tipo == "EN_DESCANSO" }
+            eventosVisibles.filter { it.diasRestantes == 1 && it.tipo == "EN_DESCANSO" }
         )
 
         // 4. EVENTOS DE PERMISO O VACACIONES ESPECIALES
@@ -260,7 +265,7 @@ object NotificationHelper {
             { "$it tiene permiso hoy" }, { "$it tienen permiso hoy" },
             "Inicia periodo de permiso o descanso autorizado.",
             CHANNEL_ID_REGULAR, isUrgent = false,
-            eventos.filter { it.diasRestantes == 0 && it.tipo == "PERMISO_ACTIVO" }
+            eventosVisibles.filter { it.diasRestantes == 0 && it.tipo == "PERMISO_ACTIVO" }
         )
 
         enviarAlerta(
@@ -268,7 +273,7 @@ object NotificationHelper {
             { "Próximo permiso de $it" }, { "Próximo permiso de $it colaboradores" },
             "Permiso programado en las próximas 48 horas.",
             CHANNEL_ID_REGULAR, isUrgent = false,
-            eventos.filter { (it.diasRestantes in 1..2) && it.tipo == "PERMISO_ACTIVO" }
+            eventosVisibles.filter { (it.diasRestantes in 1..2) && it.tipo == "PERMISO_ACTIVO" }
         )
 
         enviarResumenGrupo(context, totalAlertas)

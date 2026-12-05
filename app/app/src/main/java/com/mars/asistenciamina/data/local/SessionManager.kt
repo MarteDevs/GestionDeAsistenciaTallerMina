@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import com.mars.asistenciamina.data.models.ProximosTurnosResponse
 import com.mars.asistenciamina.data.models.TrabajadorDto
 import com.mars.asistenciamina.data.models.UsuarioDto
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -29,16 +32,21 @@ object SessionManager {
 
     private var prefs: SharedPreferences? = null
 
+    private val _isAuthenticatedFlow = MutableStateFlow(false)
+    val isAuthenticatedFlow: StateFlow<Boolean> = _isAuthenticatedFlow.asStateFlow()
+
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
         encodeDefaults = true
     }
 
+    @Synchronized
     fun init(context: Context) {
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         }
+        _isAuthenticatedFlow.value = isLoggedIn()
     }
 
     fun saveSession(token: String, usuario: UsuarioDto) {
@@ -50,8 +58,9 @@ object SessionManager {
             putString(KEY_EMAIL, usuario.email)
             putString(KEY_ROL, usuario.rol)
             putBoolean(KEY_LOGGED_IN, true)
-            apply()
+            commit()
         }
+        _isAuthenticatedFlow.value = true
     }
 
     fun getToken(): String? {
@@ -75,7 +84,8 @@ object SessionManager {
     }
 
     fun clearSession() {
-        prefs?.edit()?.clear()?.apply()
+        prefs?.edit()?.clear()?.commit()
+        _isAuthenticatedFlow.value = false
     }
 
     // --- MÉTODOS DE CACHÉ OFFLINE ---
@@ -155,6 +165,17 @@ object SessionManager {
     fun restaurarNotificaciones() {
         prefs?.edit()?.apply {
             remove(KEY_NOTIFICACIONES_DESCARTADAS)
+            apply()
+        }
+    }
+
+    fun replaceDescartadasIds(ids: Collection<String>) {
+        prefs?.edit()?.apply {
+            if (ids.isEmpty()) {
+                remove(KEY_NOTIFICACIONES_DESCARTADAS)
+            } else {
+                putStringSet(KEY_NOTIFICACIONES_DESCARTADAS, ids.toSet())
+            }
             apply()
         }
     }

@@ -1,6 +1,7 @@
 package com.mars.asistenciamina.data.api
 
 import com.mars.asistenciamina.data.models.ActualizarTrabajadorRequest
+import com.mars.asistenciamina.data.models.BloqueDescansoResponse
 import com.mars.asistenciamina.data.models.DescartarNotificacionesRequest
 import com.mars.asistenciamina.data.models.EliminarExcepcionesRequest
 import com.mars.asistenciamina.data.models.GenericApiResponse
@@ -42,6 +43,12 @@ interface AsistenciaApiService {
     suspend fun getProgramacion(
         @Query("anio") anio: Int = 2026
     ): GrillaResponse
+
+    @GET("programacion/bloque-descanso")
+    suspend fun getDetalleBloqueDescanso(
+        @Query("trabajadorId") trabajadorId: Int,
+        @Query("fecha") fecha: String
+    ): BloqueDescansoResponse
 
     @POST("excepciones/rango")
     suspend fun registrarExcepcionRango(
